@@ -23,9 +23,11 @@ export type BgTask = { toolUseId: string | null; taskId: string | null; at: numb
 
 /** What the hooks module hands the animated gauge (`hooks/gauge.tsx`). */
 export type GaugeProps = {
-  /** Percent of the weekly limit used, 0 to 100. */
+  label: string
+  period: string
+  /** Percent of the limit used, 0 to 100. */
   used: number
-  /** Percent of the week gone, where the reset time is known. */
+  /** Percent of the window gone, where the reset time is known. */
   gone: number | null
   pace: 'ahead' | 'on' | 'under' | null
   /** "3d 14h", where the reset time is known. */
@@ -42,6 +44,6 @@ export type GaugeProps = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'goldbar': { reading: Reading | null; fable: ModelReading | null; session: ModelReading | null; background: number; tasks: BgTask[] }
+    'goldbar': { reading: Reading | null; fable: ModelReading | null; session: ModelReading | null; background: number; tasks: BgTask[]; measured: boolean }
   }
 }

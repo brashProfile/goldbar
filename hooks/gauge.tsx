@@ -133,7 +133,7 @@ const Gauge: ClientModule<GaugeProps, State> = (props, surface) => {
   const badge = chip(props)
   const details = [
     props.resetIn === null ? null : `↻ ${props.resetIn}`,
-    props.hideBar || props.gone === null ? null : `${props.gone}% of week gone`,
+    props.hideBar || props.gone === null ? null : `${props.gone}% of ${props.period} gone`,
   ]
     .filter(part => part !== null)
     .join(' · ')
@@ -143,7 +143,7 @@ const Gauge: ClientModule<GaugeProps, State> = (props, surface) => {
       <Text color={hex(accent, breathe * 0.75)} bold>
         {props.isWorking && breathe > 0.5 ? '●' : pie(props.used)}
       </Text>
-      {props.hideBar ? null : <Text bold>Weekly</Text>}
+      {props.hideBar ? null : <Text bold>{props.label}</Text>}
       {props.hideBar ? null : <Text>
         {runs(cells(props, frame)).map(c => (
           <Text

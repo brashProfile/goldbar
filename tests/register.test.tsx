@@ -60,7 +60,206 @@ test('shows a placeholder before any reading', async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text', text: /no reading yet/ }))?.text).toMatch(/^Weekly usage/)
+  expect((await ui.find({ type: 'Text', text: /no reading yet/ }))?.text).toMatch(/^Usage limits/)
+  await ui.unmount()
+})
+
+const FIVE_ONLY = () =>
+  usage([{ kind: 'five_hour', percentUsed: 12, resetsAt: new Date(NOW + 2 * 3600000).toISOString() }])
+const BOTH = () =>
+  usage([
+    { kind: 'five_hour', percentUsed: 12, resetsAt: new Date(NOW + 2 * 3600000).toISOString() },
+    { kind: 'seven_day', percentUsed: 30, resetsAt: new Date(NOW + 3 * DAY).toISOString() },
+  ])
+
+test('a plan with only the 5-hour limit draws the band without a weekly bar', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', FIVE_ONLY)
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /no reading yet/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Weekly' })).toBeUndefined()
+  expect((await percent(ui, 'desktop'))).toBe('12%')
+  const svgs = await ui.findAll({ type: 'Svg' })
+  const bars = svgs.filter(b => /used/.test(String(b.props.alt)))
+  expect(bars).toHaveLength(1)
+  expect(String(bars[0]!.props.alt)).toContain('5-hour')
+  expect((String(bars[0]!.props.source).match(/<g transform="translate/g) ?? []).length).toBe(5)
+  expect(svgs.some(b => b.props.alt === 'No background tasks running')).toBe(true)
+  expect(await ui.find({ type: 'Text', text: '↻ 2h 0m' })).toBeTruthy()
+  await ui.unmount()
+
+  const term = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await percent(term, 'terminal'))).toBe('12%')
+  expect(await term.find({ type: 'Text', text: '5-hour', in: 'gauge' })).toBeTruthy()
+  expect(await term.find({ type: 'Text', text: 'Weekly', in: 'gauge' })).toBeUndefined()
+  expect((await term.find({ type: 'Text', text: /↻/, in: 'gauge' }))?.text).toBe('↻ 2h 0m · 60% of 5 hours gone')
+  await term.unmount()
+})
+
+test('a 5-hour-only reading after a turn replaces the placeholder', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /no reading yet/ })).toBeTruthy()
+
+  await $.session.measure({
+    context: { window: 200_000 },
+    rateLimits: [{ kind: 'five_hour', percentUsed: 7, resetsAt: new Date(NOW + 3600000).toISOString() }],
+    changed: ['rateLimits'],
+  })
+
+  expect(await ui.find({ type: 'Text', text: /no reading yet/ })).toBeUndefined()
+  expect((await percent(ui, 'desktop'))).toBe('7%')
+  expect(await ui.find({ type: 'Text', text: '5-hour' })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('with no weekly bar, the 5-hour bar holds on longest as the band narrows', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', FIVE_ONLY)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const at = async (bodyColumns: number) => {
+    await clock.advance(5000)
+    await ui.redraw({ ...BAND.props, bodyColumns })
+    const svg = (await ui.findAll({ type: 'Svg' })).find(x => /5-hour/.test(String(x.props.alt)))
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    return { svg, texts, width: Number(svg?.props.width) }
+  }
+
+  const wide = await at(140)
+  expect(wide.texts).toContain('↻ 2h 0m')
+  for (const cols of [72, 58, 41, 34, 28, 20]) {
+    const now = await at(cols)
+    expect(now.svg).toBeDefined()
+    expect(now.texts).toContain('12%')
+    expect(now.width).toBeLessThanOrEqual(wide.width)
+  }
+  const tiny = await at(20)
+  expect(String(tiny.svg?.props.source)).toContain('<circle')
+  await ui.unmount()
+})
+
+test('a 5-hour-only snapshot drops a weekly reading carried over from an earlier plan', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on, {
+    lastWeekly: { percentUsed: 30, resetsAt: null, at: NOW - 2 * 60 * 60 * 1000, isStale: false },
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '(last seen 2h 0m ago)' })).toBeTruthy()
+
+  await $.session.measure({
+    context: { window: 200_000 },
+    rateLimits: [{ kind: 'five_hour', percentUsed: 9 }],
+    changed: ['rateLimits'],
+  })
+
+  expect(await ui.find({ type: 'Text', text: 'Weekly' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /last seen/ })).toBeUndefined()
+  expect((await percent(ui, 'desktop'))).toBe('9%')
+  await ui.unmount()
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const again = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await again.find({ type: 'Text', text: /last seen/ })).toBeUndefined()
+  await again.unmount()
+})
+
+test('a 5-hour-only snapshot at start skips the stored weekly reading', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on, {
+    lastWeekly: { percentUsed: 30, resetsAt: new Date(NOW + 5 * DAY).toISOString(), at: NOW - 3600000, isStale: false },
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', FIVE_ONLY)
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Weekly' })).toBeUndefined()
+  expect((await percent(ui, 'desktop'))).toBe('12%')
+  await ui.unmount()
+})
+
+test('a stored weekly reading with no reset time expires after a week', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on, {
+    lastWeekly: { percentUsed: 30, resetsAt: null, at: NOW - 8 * DAY, isStale: false },
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /no reading yet/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('the model bar goes when the account reports no limit for that model', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on, {
+    lastFable: { name: 'Fable', percentUsed: 50, resetsAt: new Date(NOW + 3 * DAY).toISOString(), at: NOW - 3600000 },
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', BOTH)
+  on('session.authorize', () => ({ value: { handle: 'h', kind: 'bearer' } }))
+  on('http.fetch', () => ({
+    value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ five_hour: { utilization: 12 }, model_scoped: [] }) },
+  }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(0)
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Fable' })).toBeUndefined()
+  expect((await ui.findAll({ type: 'Svg' })).filter(b => /used/.test(String(b.props.alt)))).toHaveLength(2)
+  await ui.unmount()
+})
+
+test('a stored model reading whose week has reset is not shown', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on, {
+    lastFable: { name: 'Fable', percentUsed: 50, resetsAt: new Date(NOW - DAY).toISOString(), at: NOW - 3 * DAY },
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', BOTH)
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Weekly' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: 'Fable' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('after a turn with no limits reported, the placeholder stops promising one', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /no reading yet/ })).toBeTruthy()
+  // eslint-disable-next-line
+  await ($.turn.complete as (a: unknown) => Promise<unknown>)({ answer: 'done' })
+  expect(await ui.find({ type: 'Text', text: /none reported/ })).toBeTruthy()
   await ui.unmount()
 })
 

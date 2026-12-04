@@ -17,6 +17,8 @@ goldbar is a [Claude Code](https://claude.com/claude-code) mod. It sits in the b
 - **Weekly**: the all-models weekly limit, with `↻` and the time until it resets.
 - **Fable**: one model's own weekly limit (Fable by default; any model `/usage` lists).
 
+A bar shows only when your plan has that limit. On a plan with only the 5-hour limit, the weekly and model islands are left out and the 5-hour bar takes the weekly bar's place: it carries the `↻` countdown to its own reset and is the last to shrink as the band narrows.
+
 Each group sits in its own slim rounded island, with the page showing between them and the contents centered. The pills fill left to right through deepening shades of gold. While Claude is working on a turn, a swell runs along the pills from left to right, so you can see at a glance that it is busy.
 
 <p align="center">
@@ -25,7 +27,7 @@ Each group sits in its own slim rounded island, with the page showing between th
 
 ## Fits any width
 
-The band reshapes itself as it narrows, and keeps the weekly bar and the background-task spinner the longest:
+The band reshapes itself as it narrows, and keeps the weekly bar (the 5-hour bar on a plan with no weekly limit) and the background-task spinner the longest:
 
 <p align="center">
   <img src="assets/band-narrow.svg" alt="The band at five narrower widths: side pills squish into beads, roll up into rings, then step aside; the weekly bar loses its countdown, squishes, and finally rolls up into a ring">
@@ -74,7 +76,7 @@ Every color, label and count is a setting. In a terminal session run `/plugin`, 
 |---|---|---|
 | `showBackground` | `true` | The ring island with the count of running background tasks |
 | `showSession` | `true` | The 5-hour bar |
-| `showWeekly` | `true` | The weekly bar |
+| `showWeekly` | `true` | The weekly bar; a plan with no weekly limit leaves it out either way |
 | `showModel` | `true` | The model bar |
 | `sessionLabel` | `5-hour` | Label for the 5-hour bar |
 | `weeklyLabel` | `Weekly` | Label for the weekly bar |
@@ -88,7 +90,7 @@ Every color, label and count is a setting. In a terminal session run `/plugin`, 
 | `valueColor` | `#b88400` | Percentages, reset time and task count |
 | `dividerColor` | `#1b1b1b` | Lines between the bars |
 | `trackColor` | `#8b949e` | Unfilled pills (drawn faint) |
-| `showResetTime` | `true` | The `↻` countdown to the weekly reset |
+| `showResetTime` | `true` | The `↻` countdown to the weekly reset, or to the 5-hour reset when there is no weekly bar |
 | `pulse` | `true` | Pills swell left to right while Claude works |
 | `pulseSeconds` | `1.6` | Seconds for one swell to cross a bar |
 | `modelRefreshMinutes` | `2` | How often the model bar's figure is fetched, at most |
@@ -105,16 +107,17 @@ The islands are made by painting the page's color over the band between the grou
 
 ## What you need
 
-- A Claude subscription (Pro, Max, Team or Enterprise). Usage limits are only reported for subscription sign-ins; with an API key the band stays empty.
+- A Claude subscription (Pro, Max, Team or Enterprise), with or without a weekly limit. Usage limits are only reported for subscription sign-ins; with an API key the band says none are reported.
 - Claude Code with mod support (the `AbovePrompt` band). The islands, pills and rings are drawn in the desktop app; a terminal session shows the same figures as a text gauge.
 
 ## How it works
 
 - The 5-hour and weekly figures come from the rate-limit readings Claude Code already receives with each response, so they update after every turn.
 - The Fable figure comes from the same usage endpoint the `/usage` screen reads, called with your own session's sign-in at most every two minutes. Nothing is sent anywhere else.
-- Before your first message in a new session there is no fresh reading yet, so the weekly bar shows the last one it saw, dimmed, with "(last seen … ago)".
+- Before your first message in a new session there is no fresh reading yet, so the weekly bar shows the last one it saw, dimmed, with "(last seen … ago)". With nothing to show, the band says "Usage limits: no reading yet" until your first message, and "none reported for this sign-in" if a turn ends with still nothing.
+- A reading with the 5-hour limit and no weekly one means the plan has no weekly limit: a weekly reading carried over from an earlier session is dropped. The model bar is dropped the same way when the usage endpoint reports no limit for that model.
 - Background tasks are counted when the call that starts them returns, and cleared when their completion notice arrives (a task with no notice drops off after 6 hours).
-- The band fits itself to any width. As it narrows, an island's inner padding tightens first; then the 5-hour and model pills squish into round beads, roll up into small ring gauges, and step aside; the weekly bar keeps its full size and countdown the longest, then squishes and finally rolls up into a ring too.
+- The band fits itself to any width. As it narrows, an island's inner padding tightens first; then the 5-hour and model pills squish into round beads, roll up into small ring gauges, and step aside; the weekly bar keeps its full size and countdown the longest, then squishes and finally rolls up into a ring too. With no weekly bar, the 5-hour bar plays that part.
 - Collapse the band with the `[-]` beside it, or ctrl+x ctrl+a.
 
 ## Development

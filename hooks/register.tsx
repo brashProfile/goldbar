@@ -5,6 +5,7 @@ import type { BgTask, GaugeProps, ModelReading, Reading } from '../types'
 
 const STORE_KEY = 'lastWeekly'
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+const FIVE_HOURS_MS = 5 * 60 * 60 * 1000
 // A reading this many points above the share of the week gone is "ahead of pace".
 const PACE_SLACK = 10
 
@@ -13,6 +14,13 @@ const session = atom({ plugin: 'goldbar', key: 'session' } as const, null)
 const background = atom({ plugin: 'goldbar', key: 'background' } as const, 0)
 const tasks = atom({ plugin: 'goldbar', key: 'tasks' } as const, [] as BgTask[])
 const fable = atom({ plugin: 'goldbar', key: 'fable' } as const, null)
+const measured = atom({ plugin: 'goldbar', key: 'measured' } as const, false)
+
+const expired = (resetsAt: string | null, at: number, now: number) =>
+  resetsAt !== null ? !(Date.parse(resetsAt) > now) : now - at >= WEEK_MS
+
+const noWeekly = (limits: readonly SessionRateLimit[]) =>
+  limits.some(l => l.kind === 'five_hour') && !limits.some(l => l.kind === 'seven_day')
 
 const FABLE_KEY = 'lastFable'
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage?skip_spend=1'
@@ -126,7 +134,11 @@ async function refreshFable($: EngineInterface): Promise<void> {
     })
     if (!res.ok) return
     const hit = findFable(JSON.parse(res.text))
-    if (!hit) return
+    if (!hit) {
+      await update($, fable, () => null)
+      await $.store.set(FABLE_KEY, null)
+      return
+    }
     const next: ModelReading = { ...hit, at: now }
     await update($, fable, () => next)
     await $.store.set(FABLE_KEY, next)
@@ -195,21 +207,21 @@ function ring(percent: number, isWorking: boolean, isStale: boolean, pop = false
 }
 
 type BarShape = { mode: 'pills'; pw: number } | { mode: 'ring' } | { mode: 'none' }
-type Shape = { side: BarShape; weekly: BarShape; hasReset: boolean; hasLabel: boolean; hasDividers: boolean; pad: number }
-type Sizes = { cols: number; spinner: number; five: [number, number] | null; model: [number, number] | null; weekly: [number, number]; reset: number }
+type Shape = { side: BarShape; lead: BarShape; hasReset: boolean; hasLabel: boolean; hasDividers: boolean; pad: number }
+type BarSize = [label: number, pct: number, pills: number]
+type Sizes = { cols: number; spinner: number; lead: BarSize; sides: BarSize[]; reset: number }
 
 /** How many columns a shape needs. Text counts a column a character; a
  * drawing its pixels over `columnPixels`. */
 function shapeCols(sh: Shape, z: Sizes): number {
   const px = (n: number) => n / Math.max(4, cfg.columnPixels)
-  const bar = (b: BarShape, [label, pct]: [number, number], pills: number, withLabel = true) =>
+  const bar = (b: BarShape, [label, pct, pills]: BarSize, withLabel = true) =>
     b.mode === 'none' ? 0
     : b.mode === 'ring' ? px(16) + 1 + (withLabel ? label + 1 : 0) + pct
     : label + 1 + px(barW(pills, b.pw)) + 1 + pct
   const bars = [
-    z.five ? bar(sh.side, z.five, cfg.sessionPills) : 0,
-    bar(sh.weekly, z.weekly, cfg.weeklyPills, sh.hasLabel) + (sh.hasReset && z.reset ? 1 + z.reset : 0),
-    z.model ? bar(sh.side, z.model, cfg.modelPills) : 0,
+    ...z.sides.map(s => bar(sh.side, s)),
+    bar(sh.lead, z.lead, sh.hasLabel) + (sh.hasReset && z.reset ? 1 + z.reset : 0),
   ].filter(n => n > 0)
   // With a bar beside it, the background-task island is a ring of fixed size.
   const isRing = cfg.islands && z.spinner > 0 && bars.length > 0
@@ -233,10 +245,10 @@ function fit(z: Sizes): Shape {
   // Each rung only ever takes away, so nothing shrinks and then grows back.
   type Rung = Omit<Shape, 'pad'>
   const ladder: Array<(pw: number) => Rung> = [
-    pw => ({ side: pills(pw), weekly: full, hasReset: true, hasLabel: true, hasDividers: true }),
-    () => ({ side: R, weekly: full, hasReset: true, hasLabel: true, hasDividers: true }),
-    () => ({ side: X, weekly: full, hasReset: true, hasLabel: true, hasDividers: false }),
-    pw => ({ side: X, weekly: pills(pw), hasReset: false, hasLabel: true, hasDividers: false }),
+    pw => ({ side: pills(pw), lead: full, hasReset: true, hasLabel: true, hasDividers: true }),
+    () => ({ side: R, lead: full, hasReset: true, hasLabel: true, hasDividers: true }),
+    () => ({ side: X, lead: full, hasReset: true, hasLabel: true, hasDividers: false }),
+    pw => ({ side: X, lead: pills(pw), hasReset: false, hasLabel: true, hasDividers: false }),
   ]
   for (const step of ladder) {
     for (let pw = PILL_MAX; pw >= PILL_MIN; pw--) {
@@ -247,7 +259,7 @@ function fit(z: Sizes): Shape {
       }
     }
   }
-  const small: Shape = { side: X, weekly: R, hasReset: false, hasLabel: true, hasDividers: false, pad: 1 }
+  const small: Shape = { side: X, lead: R, hasReset: false, hasLabel: true, hasDividers: false, pad: 1 }
   return shapeCols(small, z) <= z.cols ? small : { ...small, hasLabel: false }
 }
 
@@ -404,7 +416,13 @@ async function record(
     await update($, session, () => ({ name: '5-hour', percentUsed: five.percentUsed, resetsAt: five.resetsAt ?? null, at }))
   }
   const weekly = limits.find(l => l.kind === 'seven_day')
-  if (!weekly) return false
+  if (!weekly) {
+    if (noWeekly(limits) && (await read($, reading))?.isStale) {
+      await update($, reading, () => null)
+      await $.store.set(STORE_KEY, null)
+    }
+    return false
+  }
 
   const next: Reading = {
     percentUsed: weekly.percentUsed,
@@ -458,24 +476,30 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     const result = await next(e)
+    const now = await $.clock.now()
     if ((await read($, fable)) === null) {
       const kept = await $.store.get(FABLE_KEY)
       if (kept && typeof kept === 'object' && typeof (kept as ModelReading).percentUsed === 'number') {
-        await update($, fable, () => kept as ModelReading)
+        const k = kept as ModelReading
+        if (!expired(k.resetsAt ?? null, typeof k.at === 'number' ? k.at : 0, now)) {
+          await update($, fable, () => k)
+        }
       }
     }
     void refreshFable($)
     const { rateLimits } = await $.session.usage()
     if (await record($, rateLimits)) return result
+    if (noWeekly(rateLimits)) {
+      await $.store.set(STORE_KEY, null)
+      return result
+    }
 
     // No reading yet this session: show the last one, marked as old,
     // unless its week has already reset.
     if ((await read($, reading)) !== null) return result
     const stored = await $.store.get(STORE_KEY)
     if (!isReading(stored)) return result
-    const now = await $.clock.now()
-    const hasReset = stored.resetsAt !== null && Date.parse(stored.resetsAt) <= now
-    if (!hasReset) {
+    if (!expired(stored.resetsAt, stored.at, now)) {
       await update($, reading, () => ({ ...stored, isStale: true }))
     }
     return result
@@ -526,6 +550,7 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     void refreshFable($)
+    await update($, measured, () => true)
     return next(e)
   })
 
@@ -538,28 +563,43 @@ export const register: Register = (on, options) => {
     if (e.props.hasSurvey) return next(e)
 
     const { Box, Text } = $.ui.resolve(e)
-    const r = await read($, reading)
+    const r = cfg.showWeekly ? await read($, reading) : null
+    const f = cfg.showModel ? await read($, fable) : null
+    const five = cfg.showSession ? await read($, session) : null
+    const bg = await read($, background)
 
-    if (r === null) {
+    type Lead = { id: 'weekly' | 'session' | 'model'; label: string; used: number; resetsAt: string | null; ms: number; period: string; staleAt: number | null }
+    const lead: Lead | null =
+      r ? { id: 'weekly', label: cfg.weeklyLabel, used: r.percentUsed, resetsAt: r.resetsAt, ms: WEEK_MS, period: 'week', staleAt: r.isStale ? r.at : null }
+      : five ? { id: 'session', label: cfg.sessionLabel, used: five.percentUsed, resetsAt: five.resetsAt, ms: FIVE_HOURS_MS, period: '5 hours', staleAt: null }
+      : f ? { id: 'model', label: f.name, used: f.percentUsed, resetsAt: f.resetsAt, ms: WEEK_MS, period: 'week', staleAt: null }
+      : null
+
+    if (lead === null) {
+      const done = await read($, measured)
       return (
         <Box>
           <Text dimColor wrap="truncate-end">
-            Weekly usage: no reading yet, it shows after your next message
+            {done
+              ? 'Usage limits: none reported for this sign-in'
+              : 'Usage limits: no reading yet, they show after your next message'}
           </Text>
         </Box>
       )
     }
 
     const now = await $.clock.now()
-    const used = r.percentUsed
-    const resetsAt = r.resetsAt === null ? null : Date.parse(r.resetsAt)
-    const left = resetsAt === null ? null : resetsAt - now
+    const used = lead.used
+    const resetsAt = lead.resetsAt === null ? null : Date.parse(lead.resetsAt)
+    const left = resetsAt === null || !(resetsAt > now) ? null : resetsAt - now
     const gone =
       left === null
         ? null
-        : Math.min(100, Math.max(0, Math.round(((WEEK_MS - left) / WEEK_MS) * 100)))
+        : Math.min(100, Math.max(0, Math.round(((lead.ms - left) / lead.ms) * 100)))
 
     const gauge: GaugeProps = {
+      label: lead.label,
+      period: lead.period,
       used,
       gone,
       pace:
@@ -571,14 +611,10 @@ export const register: Register = (on, options) => {
               ? 'under'
               : 'on',
       resetIn: left === null ? null : span(left),
-      staleFor: r.isStale ? span(now - r.at) : null,
+      staleFor: lead.staleAt === null ? null : span(now - lead.staleAt),
       isWorking: e.props.isWorking,
       width: Math.max(12, Math.min(28, e.props.bodyColumns - 72)),
     }
-
-    const f = cfg.showModel ? await read($, fable) : null
-    const five = cfg.showSession ? await read($, session) : null
-    const bg = await read($, background)
 
     if (e.surface === 'desktop') {
       const { Svg } = $.ui.resolve(e)
@@ -589,12 +625,18 @@ export const register: Register = (on, options) => {
         gauge.resetIn !== null && cfg.showResetTime ? `↻ ${gauge.resetIn}` : '',
         stale !== null ? `(last seen ${stale} ago)` : '',
       ].filter(t => t !== '').join(' ')
+      type Spec = { id: Lead['id']; label: string; value: number; pills: number; isOld: boolean }
+      const specs = ([
+        five ? { id: 'session', label: cfg.sessionLabel, value: five.percentUsed, pills: cfg.sessionPills, isOld: false } : null,
+        r ? { id: 'weekly', label: cfg.weeklyLabel, value: r.percentUsed, pills: cfg.weeklyPills, isOld: r.isStale } : null,
+        f ? { id: 'model', label: f.name, value: f.percentUsed, pills: cfg.modelPills, isOld: false } : null,
+      ] as Array<Spec | null>).filter((s): s is Spec => s !== null)
+      const size = (s: Spec): BarSize => [s.label.length, pct(s.value).length, s.pills]
       const sh = fit({
         cols: e.props.bodyColumns,
         spinner: cfg.showBackground ? 14 / Math.max(4, cfg.columnPixels) + 1 + `${bg}`.length : 0,
-        five: five ? [cfg.sessionLabel.length, pct(five.percentUsed).length] : null,
-        model: f ? [f.name.length, pct(f.percentUsed).length] : null,
-        weekly: cfg.showWeekly ? [cfg.weeklyLabel.length, pct(used).length] : [0, 0],
+        lead: size(specs.find(s => s.id === lead.id)!),
+        sides: specs.filter(s => s.id !== lead.id).map(size),
         reset: resetText.length,
       })
       const divider = sh.hasDividers ? <Text color={cfg.dividerColor}>│</Text> : null
@@ -611,7 +653,7 @@ export const register: Register = (on, options) => {
               <Text bold color={cfg.labelColor}>{label}</Text>
             )}
             {b.mode === 'ring' ? (
-              id !== 'weekly' || sh.hasLabel ? <Text bold color={cfg.labelColor}>{label}</Text> : null
+              id !== lead.id || sh.hasLabel ? <Text bold color={cfg.labelColor}>{label}</Text> : null
             ) : (
               <Svg source={days(value, working, isOld, pills, b.pw, pop)} alt={alt} width={barW(pills, b.pw)} height={BAR_H} />
             )}
@@ -621,11 +663,11 @@ export const register: Register = (on, options) => {
         )
       }
 
-      const fiveBar = five ? bar('session', sh.side, cfg.sessionLabel, five.percentUsed, cfg.sessionPills, false, '') : null
-      const weekBar = cfg.showWeekly
-        ? bar('weekly', sh.weekly, cfg.weeklyLabel, used, cfg.weeklyPills, stale !== null, sh.hasReset ? resetText : '')
-        : null
-      const modelBar = f ? bar('model', sh.side, f.name, f.percentUsed, cfg.modelPills, false, '') : null
+      const bars = specs
+        .map(s => s.id === lead.id
+          ? bar(s.id, sh.lead, s.label, s.value, s.pills, s.isOld, sh.hasReset ? resetText : '')
+          : bar(s.id, sh.side, s.label, s.value, s.pills, s.isOld, ''))
+        .filter(node => node !== null)
 
       const bgAlt = bg === 0 ? 'No background tasks running' : `${bg} background task${bg === 1 ? '' : 's'} running`
       const spinnerGroup = !cfg.showBackground ? null : (
@@ -664,7 +706,6 @@ export const register: Register = (on, options) => {
             </Box>
           )
         }
-        const bars = [fiveBar, weekBar, modelBar].filter(node => node !== null)
         // Beside a bar, the background-task island is itself the ring: one
         // piece drawn over a spacer, which also rounds off the band's left end
         // and cuts the gap to the first bar.
@@ -733,13 +774,7 @@ export const register: Register = (on, options) => {
 
       return (
         <Box flexDirection="row" gap={sh.hasDividers ? 1 : 2} justifyContent={sh.hasDividers ? 'space-between' : 'flex-start'} alignItems="center">
-          {spinnerGroup}
-          {cfg.showBackground && (fiveBar || weekBar) ? divider : null}
-          {fiveBar}
-          {fiveBar && weekBar ? divider : null}
-          {weekBar}
-          {modelBar && (weekBar || fiveBar) ? divider : null}
-          {modelBar}
+          {[spinnerGroup, ...bars].filter(node => node !== null).flatMap((node, i) => [i === 0 ? null : divider, node])}
         </Box>
       )
     }
@@ -749,7 +784,7 @@ export const register: Register = (on, options) => {
       return (
         <Box>
           <Client key="gauge" module="./gauge.tsx" props={gauge} />
-          {f === null ? null : <Text bold>{`  ${f.name} ${f.percentUsed}%`}</Text>}
+          {f === null || lead.id === 'model' ? null : <Text bold>{`  ${f.name} ${f.percentUsed}%`}</Text>}
           {bg === 0 || !cfg.showBackground ? null : <Text color={cfg.valueColor}>{`  ⟳ ${bg} running`}</Text>}
         </Box>
       )
@@ -759,7 +794,7 @@ export const register: Register = (on, options) => {
     return (
       <Box>
         <Text dimColor wrap="truncate-end">
-          {`Weekly: ${used}% used${gone === null ? '' : `, ${gone}% of week gone`}`}
+          {`${lead.label}: ${used}% used${gone === null ? '' : `, ${gone}% of ${lead.period} gone`}`}
         </Text>
       </Box>
     )
