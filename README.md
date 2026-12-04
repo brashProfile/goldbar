@@ -33,7 +33,7 @@ The band reshapes itself as it narrows, and keeps the weekly bar (the 5-hour bar
   <img src="assets/band-narrow.svg" alt="The band at five narrower widths: side pills squish into beads, roll up into rings, then step aside; the weekly bar loses its countdown, squishes, and finally rolls up into a ring">
 </p>
 
-Each change of shape lands with a little bounce.
+Each change of shape lands with a little bounce, and each time the refresh clock ticks a soft band of gold light sweeps left to right across the whole band, over the bars without interrupting them.
 
 ## Install
 
@@ -102,6 +102,7 @@ Every color, label and count is a setting. In a terminal session run `/plugin`, 
 | `bandPadding` | `8` | Pixels between the band's edge and its content, left and right |
 | `columnPixels` | `8` | How wide one text column is taken to be when fitting the bars; raise it if they shrink too late |
 | `bounce` | `true` | Pills and rings bounce when they change shape |
+| `shimmer` | `true` | A band of gold light sweeps left to right across the whole band each time the refresh clock ticks (every `refreshSeconds`) |
 
 The islands are made by painting the page's color over the band between the groups, so `gapColor` has to match the page. The default suits dark mode; in light mode set it to the light page color (`#faf9f5` in the pictures here). If the islands' ends look clipped or leave a sliver of the band showing, adjust `bandHeight` and `bandPadding`, or set `islands` to `false` for one flat bar with divider lines.
 

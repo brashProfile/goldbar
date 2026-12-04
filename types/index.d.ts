@@ -40,6 +40,7 @@ export type GaugeProps = {
   hideBar?: boolean
   /** Bar width in cells. */
   width: number
+  shine: number
 }
 
 declare module 'claude-code' {

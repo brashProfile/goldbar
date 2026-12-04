@@ -61,6 +61,7 @@ const DEFAULTS = {
   islandHeight: 20,
   bandPadding: 8,
   bounce: true,
+  shimmer: true,
 }
 type Config = typeof DEFAULTS
 
@@ -129,6 +130,7 @@ let nextLocal = -Infinity
 let backoffMs = 0
 let pollingSince: number | null = null
 let timer: { cancel: () => void } | null = null
+let shineAt = -Infinity
 
 const periodMs = () => Math.max(15, cfg.refreshSeconds) * 1000
 
@@ -249,6 +251,7 @@ async function refresh($: EngineInterface): Promise<void> {
 }
 
 async function onTick($: EngineInterface): Promise<void> {
+  shineAt = await $.clock.now()
   await update($, tick, n => (n ?? 0) + 1)
   await refresh($)
 }
@@ -391,6 +394,38 @@ function trimSvg(w: number): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><path fill="${cfg.gapColor}" d="M0 0H${w}V${top}H0Z M0 ${bot}H${w}V${h}H0Z"/></svg>`
 }
 const TRIM_W = 600, TRIM_TILES = 4
+
+const SHINE_S = 1.6
+const SHINE_MS = 2000
+const SHINE_W = 44
+const SHINE_OPACITY = 0.8
+
+function sheenTiles(begin: number, token: number, bandPx: number): string[] {
+  const h = coverH()
+  const lean = Math.round(h * 0.35)
+  const strip = TRIM_W * TRIM_TILES
+  const from = strip / 2 - bandPx / 2 - SHINE_W - lean
+  const to = strip / 2 + bandPx / 2
+  const base = hex2rgb(cfg.goldStart) ?? hex2rgb(DEFAULTS.goldStart)!
+  const tint = (k: number) => '#' + base.map(v => Math.round(v + (255 - v) * k).toString(16).padStart(2, '0')).join('')
+  const rich = tint(0.2)
+  const core = tint(0.55)
+  const grad =
+    `<linearGradient id="g${token}" x1="0" y1="0" x2="1" y2="0">` +
+    `<stop offset="0" stop-color="${rich}" stop-opacity="0"/>` +
+    `<stop offset="0.3" stop-color="${rich}" stop-opacity="0.6"/>` +
+    `<stop offset="0.5" stop-color="${core}" stop-opacity="1"/>` +
+    `<stop offset="0.7" stop-color="${rich}" stop-opacity="0.6"/>` +
+    `<stop offset="1" stop-color="${rich}" stop-opacity="0"/>` +
+    `</linearGradient>`
+  return Array.from({ length: TRIM_TILES }, (_, k) => {
+    const a = from - k * TRIM_W
+    const b = to - k * TRIM_W
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${TRIM_W}" height="${h}" viewBox="0 0 ${TRIM_W} ${h}"><defs>${grad}</defs><g opacity="${SHINE_OPACITY}"><g transform="translate(${a} 0)">` +
+      `<animateTransform attributeName="transform" type="translate" values="${a} 0;${b} 0" dur="${SHINE_S}s" begin="${begin.toFixed(2)}s" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines="0.4 0 0.2 1"/>` +
+      `<path d="M${lean} 0H${lean + SHINE_W}L${SHINE_W} ${h}H0Z" fill="url(#g${token})"/></g></g></svg>`
+  })
+}
 
 /** The gap between two islands, with both neighbours' round ends cut out. */
 function cutSvg(): { source: string; width: number } {
@@ -603,6 +638,7 @@ export const register: Register = (on, options) => {
       }
     }
     timer?.cancel()
+    shineAt = -Infinity
     timer = $.clock.every(periodMs(), () => void onTick($))
     void refresh($)
     if (hasWeekly) return result
@@ -684,7 +720,7 @@ export const register: Register = (on, options) => {
     const f = cfg.showModel ? await read($, fable) : null
     const five = cfg.showSession ? await read($, session) : null
     const bg = await read($, background)
-    await read($, tick)
+    const t = await read($, tick)
 
     type Lead = { id: 'weekly' | 'session' | 'model'; label: string; used: number; resetsAt: string | null; ms: number; period: string; staleAt: number | null }
     const lead: Lead | null =
@@ -735,6 +771,7 @@ export const register: Register = (on, options) => {
       staleFor: lead.staleAt === null ? null : span(now - lead.staleAt),
       isWorking: e.props.isWorking,
       width: Math.max(12, Math.min(28, e.props.bodyColumns - 72)),
+      shine: cfg.shimmer ? t : 0,
     }
 
     if (e.surface === 'desktop') {
@@ -762,6 +799,14 @@ export const register: Register = (on, options) => {
       })
       const divider = sh.hasDividers ? <Text color={cfg.dividerColor}>│</Text> : null
 
+      const since = now - shineAt
+      const sheen = !cfg.shimmer || since < 0 || since >= SHINE_MS ? null : (
+        <Box position="absolute" top={-2} bottom={-2} left={-220} right={-220} flexDirection="row" justifyContent="center" alignItems="center">
+          {sheenTiles(-since / 1000, t, e.props.bodyColumns * Math.max(4, cfg.columnPixels)).map(source => (
+            <Svg source={source} alt="shimmer" width={TRIM_W} height={coverH()} />
+          ))}
+        </Box>
+      )
       const bar = (id: string, b: BarShape, label: string, value: number, pills: number, isOld: boolean, extra: string) => {
         if (b.mode === 'none') return null
         const pop = changed(id, b, now)
@@ -870,6 +915,7 @@ export const register: Register = (on, options) => {
         )
         return (
           <Box position="relative" flexDirection="row" alignItems="center">
+            {sheen}
             {trim}
             {isRing ? ringNode() : over(endSvg('left'))}
             {groups.flatMap((g, i) => [
@@ -894,8 +940,9 @@ export const register: Register = (on, options) => {
       }
 
       return (
-        <Box flexDirection="row" gap={sh.hasDividers ? 1 : 2} justifyContent={sh.hasDividers ? 'space-between' : 'flex-start'} alignItems="center">
+        <Box position="relative" flexDirection="row" gap={sh.hasDividers ? 1 : 2} justifyContent={sh.hasDividers ? 'space-between' : 'flex-start'} alignItems="center">
           {[spinnerGroup, ...bars].filter(node => node !== null).flatMap((node, i) => [i === 0 ? null : divider, node])}
+          {sheen}
         </Box>
       )
     }

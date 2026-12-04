@@ -973,3 +973,118 @@ test('a session uses what another session fetched moments ago instead of asking 
   expect((await percent(ui, 'desktop'))).toBe('45%')
   await ui.unmount()
 })
+
+const usedBars = async (ui: { findAll: (q: { type: string }) => Promise<{ props: Record<string, unknown> }[]> }) =>
+  (await ui.findAll({ type: 'Svg' })).filter(b => /used/.test(String(b.props.alt))).map(b => String(b.props.source))
+const sheen = async (ui: { findAll: (q: { type: string }) => Promise<{ props: Record<string, unknown> }[]> }) =>
+  (await ui.findAll({ type: 'Svg' })).filter(b => b.props.alt === 'shimmer').map(b => String(b.props.source))
+const sweepFrom = (source: string) => Number(/values="(-?[\d.]+) 0;/.exec(source)?.[1])
+const gaugeBar = async (ui: { findAll: (q: { type: string; in?: string }) => Promise<{ text: string; props: Record<string, unknown> }[]> }) =>
+  JSON.stringify(
+    (await ui.findAll({ type: 'Text', in: 'gauge' }))
+      .filter(t => /^[█░▏▎▍▌▋▊▉┃]+$/.test(t.text))
+      .map(t => [t.text, t.props.color, t.props.dimColor]),
+  )
+const quietEndpoint = (on: Parameters<Parameters<typeof test>[1]>[1]) =>
+  on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: '{}' } }))
+
+test('each tick sweeps one light across the whole band without redrawing the bars', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', BOTH)
+  quietEndpoint(on)
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const working = { ...BAND.props, isWorking: true }
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: working })
+  const bars = await usedBars(ui)
+  expect(bars).toHaveLength(2)
+  expect(await sheen(ui)).toHaveLength(0)
+
+  await clock.advance(30_000)
+  const first = await sheen(ui)
+  expect(first).toHaveLength(4)
+  expect(first.every(s => s.includes('begin="0.00s"'))).toBe(true)
+  expect(sweepFrom(first[0]!) - sweepFrom(first[1]!)).toBe(600)
+  expect(await usedBars(ui)).toEqual(bars)
+
+  await clock.advance(400)
+  await ui.redraw(working)
+  expect((await sheen(ui))[0]).toContain('begin="-0.40s"')
+
+  await clock.advance(2000)
+  await ui.redraw(working)
+  expect(await sheen(ui)).toHaveLength(0)
+
+  await clock.advance(30_000 - 2400)
+  const second = await sheen(ui)
+  expect(second[0]).toContain('begin="0.00s"')
+  expect(second[0]).not.toBe(first[0])
+  expect(await usedBars(ui)).toEqual(bars)
+  await ui.unmount()
+})
+
+test(
+  'the flat band gets the light too',
+  { options: { islands: false } },
+  async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', BOTH)
+    quietEndpoint(on)
+
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await clock.advance(30_000)
+    expect(await sheen(ui)).toHaveLength(4)
+    await ui.unmount()
+  },
+)
+
+test('on the terminal a tick runs a glint along the gauge, which then comes to rest', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () =>
+    usage([{ kind: 'seven_day', percentUsed: 60, resetsAt: new Date(NOW + 3 * DAY).toISOString() }]),
+  )
+  quietEndpoint(on)
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const rest = await gaugeBar(ui)
+  await ui.advance(350)
+  expect(await gaugeBar(ui)).toBe(rest)
+
+  await clock.advance(30_000)
+  await ui.advance(210)
+  expect(await gaugeBar(ui)).not.toBe(rest)
+  await ui.advance(5000)
+  expect(await gaugeBar(ui)).toBe(rest)
+  await ui.unmount()
+})
+
+test(
+  'with the shimmer turned off, a tick draws no light',
+  { options: { shimmer: false } },
+  async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', BOTH)
+    quietEndpoint(on)
+
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const desk = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const term = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    const rest = await gaugeBar(term)
+    await clock.advance(30_000)
+    expect(await sheen(desk)).toHaveLength(0)
+    await term.advance(210)
+    expect(await gaugeBar(term)).toBe(rest)
+    await desk.unmount()
+    await term.unmount()
+  },
+)

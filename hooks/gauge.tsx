@@ -7,8 +7,17 @@ type State = { frame: number }
 
 // The newest props per instance, read by its frame timer.
 const latest = new WeakMap<object, GaugeProps>()
+const sweeps = new WeakMap<object, { shine: number; start: number | null }>()
 
 const FRAME_MS = 70
+const SWEEP_SPEED = 1.5
+const sweepFrames = (width: number) => Math.ceil((width + 8) / SWEEP_SPEED)
+
+function sweeping(surface: object, frame: number): boolean {
+  const s = sweeps.get(surface)
+  const p = latest.get(surface)
+  return s !== undefined && s.start !== null && p !== undefined && frame - s.start < sweepFrames(p.width)
+}
 const PARTIALS = ['', '▏', '▎', '▍', '▌', '▋', '▊', '▉']
 
 // Heat along the bar: green, amber, orange, red.
@@ -50,7 +59,7 @@ function pie(used: number): string {
 
 type Cell = { ch: string; color?: string; backgroundColor?: string; dim?: boolean; bold?: boolean }
 
-function cells(p: GaugeProps, frame: number): Cell[] {
+function cells(p: GaugeProps, frame: number, glint: number): Cell[] {
   const { used, gone, width, isWorking, staleFor } = p
   const fillCells = (Math.min(100, Math.max(0, used)) / 100) * width
   const marker = gone === null ? -1 : Math.min(width - 1, Math.floor((gone / 100) * width))
@@ -61,7 +70,8 @@ function cells(p: GaugeProps, frame: number): Cell[] {
   for (let i = 0; i < width; i++) {
     const fill = Math.min(1, Math.max(0, fillCells - i))
     const base = heat(((i + 0.5) / width) * 100)
-    const glow = Math.max(0, 1 - Math.abs(i - head) / 2.5) * 0.7
+    const shine = Math.max(0, 1 - Math.abs(i - glint) / 3)
+    const glow = Math.max(Math.max(0, 1 - Math.abs(i - head) / 2.5) * 0.7, shine * 0.85)
     const color = hex(base, glow)
 
     if (i === marker) {
@@ -78,11 +88,11 @@ function cells(p: GaugeProps, frame: number): Cell[] {
         eighth >= 8
           ? { ch: '█', color, dim: staleFor !== null }
           : eighth === 0
-            ? { ch: '░', dim: true }
+            ? shine > 0.2 ? { ch: '░', color: hex(base, shine * 0.6) } : { ch: '░', dim: true }
             : { ch: PARTIALS[eighth]!, color, dim: staleFor !== null },
       )
     } else {
-      out.push({ ch: '░', dim: true })
+      out.push(shine > 0.2 ? { ch: '░', color: hex(base, shine * 0.6) } : { ch: '░', dim: true })
     }
   }
   return out
@@ -119,15 +129,20 @@ const Gauge: ClientModule<GaugeProps, State> = (props, surface) => {
   if (surface.state === undefined) {
     surface.setState({ frame: 0 })
     surface.every(FRAME_MS, () => {
-      // Ticks only redraw while a turn runs; idle, the gauge sits still.
-      if (latest.get(surface)?.isWorking) {
-        surface.setState({ frame: (surface.state?.frame ?? 0) + 1 })
+      const frame = surface.state?.frame ?? 0
+      if (latest.get(surface)?.isWorking || sweeping(surface, frame)) {
+        surface.setState({ frame: frame + 1 })
       }
     })
   }
   latest.set(surface, props)
 
   const frame = surface.state?.frame ?? 0
+  const seen = sweeps.get(surface)
+  if (seen === undefined) sweeps.set(surface, { shine: props.shine, start: null })
+  else if (seen.shine !== props.shine) sweeps.set(surface, { shine: props.shine, start: frame })
+  const sweep = sweeps.get(surface)!
+  const glint = sweep.start === null ? -99 : (frame - sweep.start) * SWEEP_SPEED - 4
   const accent = heat(props.used)
   const breathe = props.isWorking ? (Math.sin(frame * 0.35) + 1) / 2 : 0
   const badge = chip(props)
@@ -145,7 +160,7 @@ const Gauge: ClientModule<GaugeProps, State> = (props, surface) => {
       </Text>
       {props.hideBar ? null : <Text bold>{props.label}</Text>}
       {props.hideBar ? null : <Text>
-        {runs(cells(props, frame)).map(c => (
+        {runs(cells(props, frame, glint)).map(c => (
           <Text
             color={c.color}
             backgroundColor={c.backgroundColor}
