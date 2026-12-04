@@ -16,13 +16,14 @@ const tasks = atom({ plugin: 'goldbar', key: 'tasks' } as const, [] as BgTask[])
 const fable = atom({ plugin: 'goldbar', key: 'fable' } as const, null)
 const measured = atom({ plugin: 'goldbar', key: 'measured' } as const, false)
 
-const expired = (resetsAt: string | null, at: number, now: number) =>
-  resetsAt !== null ? !(Date.parse(resetsAt) > now) : now - at >= WEEK_MS
+const expired = (resetsAt: string | null, at: number, now: number, windowMs = WEEK_MS) =>
+  resetsAt !== null ? !(Date.parse(resetsAt) > now) : now - at >= windowMs
 
 const noWeekly = (limits: readonly SessionRateLimit[]) =>
   limits.some(l => l.kind === 'five_hour') && !limits.some(l => l.kind === 'seven_day')
 
 const FABLE_KEY = 'lastFable'
+const FIVE_KEY = 'lastFiveHour'
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage?skip_spend=1'
 
 /** Every setting, with its default; `userConfig` in plugin.json lists them for the config menu. */
@@ -121,9 +122,21 @@ function findFable(body: unknown): Omit<ModelReading, 'at'> | null {
 
 let lastFetch = -Infinity
 
-async function refreshFable($: EngineInterface): Promise<void> {
+function findFive(body: unknown): Pick<Reading, 'percentUsed' | 'resetsAt'> | null {
+  if (typeof body !== 'object' || body === null) return null
+  const w = (body as Record<string, unknown>).five_hour
+  if (typeof w !== 'object' || w === null) return null
+  const r = w as Record<string, unknown>
+  if (typeof r.utilization !== 'number' || !Number.isFinite(r.utilization)) return null
+  return { percentUsed: Math.round(r.utilization), resetsAt: typeof r.resets_at === 'string' ? r.resets_at : null }
+}
+
+const needsFive = async ($: EngineInterface) => cfg.showSession && (await read($, session))?.isStale !== false
+
+async function refreshUsage($: EngineInterface): Promise<void> {
   const now = await $.clock.now()
-  if (!cfg.showModel || now - lastFetch < Math.max(0.5, cfg.modelRefreshMinutes) * 60_000) return
+  const wantsFive = await needsFive($)
+  if ((!cfg.showModel && !wantsFive) || now - lastFetch < Math.max(0.5, cfg.modelRefreshMinutes) * 60_000) return
   lastFetch = now
   try {
     const auth = await $.session.authorize()
@@ -133,7 +146,15 @@ async function refreshFable($: EngineInterface): Promise<void> {
       headers: { 'anthropic-beta': 'oauth-2025-04-20' },
     })
     if (!res.ok) return
-    const hit = findFable(JSON.parse(res.text))
+    const body: unknown = JSON.parse(res.text)
+    const five = wantsFive ? findFive(body) : null
+    if (five && (await needsFive($))) {
+      const fresh: Reading = { ...five, at: now, isStale: false }
+      await update($, session, () => fresh)
+      await $.store.set(FIVE_KEY, fresh)
+    }
+    if (!cfg.showModel) return
+    const hit = findFable(body)
     if (!hit) {
       await update($, fable, () => null)
       await $.store.set(FABLE_KEY, null)
@@ -413,7 +434,9 @@ async function record(
   const five = limits.find(l => l.kind === 'five_hour')
   if (five) {
     const at = await $.clock.now()
-    await update($, session, () => ({ name: '5-hour', percentUsed: five.percentUsed, resetsAt: five.resetsAt ?? null, at }))
+    const fresh: Reading = { percentUsed: five.percentUsed, resetsAt: five.resetsAt ?? null, at, isStale: false }
+    await update($, session, () => fresh)
+    await $.store.set(FIVE_KEY, fresh)
   }
   const weekly = limits.find(l => l.kind === 'seven_day')
   if (!weekly) {
@@ -486,9 +509,16 @@ export const register: Register = (on, options) => {
         }
       }
     }
-    void refreshFable($)
     const { rateLimits } = await $.session.usage()
-    if (await record($, rateLimits)) return result
+    const hasWeekly = await record($, rateLimits)
+    if (!rateLimits.some(l => l.kind === 'five_hour') && (await read($, session)) === null) {
+      const kept = await $.store.get(FIVE_KEY)
+      if (isReading(kept) && !expired(kept.resetsAt, kept.at, now, FIVE_HOURS_MS)) {
+        await update($, session, () => ({ ...kept, isStale: true }))
+      }
+    }
+    void refreshUsage($)
+    if (hasWeekly) return result
     if (noWeekly(rateLimits)) {
       await $.store.set(STORE_KEY, null)
       return result
@@ -549,7 +579,7 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.complete', async ($, e, next) => {
-    void refreshFable($)
+    void refreshUsage($)
     await update($, measured, () => true)
     return next(e)
   })
@@ -571,7 +601,7 @@ export const register: Register = (on, options) => {
     type Lead = { id: 'weekly' | 'session' | 'model'; label: string; used: number; resetsAt: string | null; ms: number; period: string; staleAt: number | null }
     const lead: Lead | null =
       r ? { id: 'weekly', label: cfg.weeklyLabel, used: r.percentUsed, resetsAt: r.resetsAt, ms: WEEK_MS, period: 'week', staleAt: r.isStale ? r.at : null }
-      : five ? { id: 'session', label: cfg.sessionLabel, used: five.percentUsed, resetsAt: five.resetsAt, ms: FIVE_HOURS_MS, period: '5 hours', staleAt: null }
+      : five ? { id: 'session', label: cfg.sessionLabel, used: five.percentUsed, resetsAt: five.resetsAt, ms: FIVE_HOURS_MS, period: '5 hours', staleAt: five.isStale ? five.at : null }
       : f ? { id: 'model', label: f.name, used: f.percentUsed, resetsAt: f.resetsAt, ms: WEEK_MS, period: 'week', staleAt: null }
       : null
 
@@ -627,7 +657,7 @@ export const register: Register = (on, options) => {
       ].filter(t => t !== '').join(' ')
       type Spec = { id: Lead['id']; label: string; value: number; pills: number; isOld: boolean }
       const specs = ([
-        five ? { id: 'session', label: cfg.sessionLabel, value: five.percentUsed, pills: cfg.sessionPills, isOld: false } : null,
+        five ? { id: 'session', label: cfg.sessionLabel, value: five.percentUsed, pills: cfg.sessionPills, isOld: five.isStale } : null,
         r ? { id: 'weekly', label: cfg.weeklyLabel, value: r.percentUsed, pills: cfg.weeklyPills, isOld: r.isStale } : null,
         f ? { id: 'model', label: f.name, value: f.percentUsed, pills: cfg.modelPills, isOld: false } : null,
       ] as Array<Spec | null>).filter((s): s is Spec => s !== null)

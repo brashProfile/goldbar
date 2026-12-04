@@ -44,6 +44,6 @@ export type GaugeProps = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'goldbar': { reading: Reading | null; fable: ModelReading | null; session: ModelReading | null; background: number; tasks: BgTask[]; measured: boolean }
+    'goldbar': { reading: Reading | null; fable: ModelReading | null; session: Reading | null; background: number; tasks: BgTask[]; measured: boolean }
   }
 }

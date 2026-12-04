@@ -581,3 +581,148 @@ test('the bars squish, roll up into rings and drop out as the band narrows', asy
   expect(tiny.texts).toContain('30%')
   await ui.unmount()
 })
+
+const KEPT_FIVE = (over: Record<string, unknown> = {}) => ({
+  lastFiveHour: { percentUsed: 20, resetsAt: new Date(NOW + 3600000).toISOString(), at: NOW - 3600000, isStale: false, ...over },
+})
+const EXPIRED_FIVE = () => KEPT_FIVE({ resetsAt: new Date(NOW - 3600000).toISOString(), at: NOW - 6 * 3600000 })
+const endpoint = (on: Parameters<Parameters<typeof test>[1]>[1], body: unknown, calls = { n: 0 }) => {
+  on('session.authorize', () => ({ value: { handle: 'h', kind: 'bearer' } }))
+  on('http.fetch', () => {
+    calls.n++
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } }
+  })
+  return calls
+}
+
+test('the 5-hour reading carries over to a new session in the same window, marked old', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on, KEPT_FIVE())
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /no reading yet/ })).toBeUndefined()
+  const value = await ui.find({ type: 'Text', text: '20%' })
+  expect(value?.props.dimColor).toBe(true)
+  expect(await ui.find({ type: 'Text', text: '↻ 1h 0m (last seen 1h 0m ago)' })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('a saved 5-hour reading whose window has reset is not shown', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on, EXPIRED_FIVE())
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /no reading yet/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('at session start the usage endpoint gives a fresh 5-hour reading', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on, EXPIRED_FIVE())
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+  endpoint(on, { five_hour: { utilization: 3.4, resets_at: null }, seven_day: null })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(0)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const value = await ui.find({ type: 'Text', text: '3%' })
+  expect(value).toBeTruthy()
+  expect(value?.props.dimColor).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /last seen/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a 5-hour reading from the response headers wins over the endpoint', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', FIVE_ONLY)
+  endpoint(on, { five_hour: { utilization: 40, resets_at: null } })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(0)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await percent(ui, 'desktop'))).toBe('12%')
+  await ui.unmount()
+})
+
+test('an endpoint answer with no 5-hour window keeps the carried-over reading', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on, KEPT_FIVE())
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+  endpoint(on, { five_hour: null })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(0)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await percent(ui, 'desktop'))).toBe('20%')
+  expect(await ui.find({ type: 'Text', text: /last seen 1h 0m ago/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test(
+  'with the model bar off, the endpoint is read only while the 5-hour reading is missing or old',
+  { options: { showModel: false } },
+  async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    mock.store(on, EXPIRED_FIVE())
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', () => usage([]))
+    const calls = endpoint(on, { five_hour: { utilization: 8, resets_at: null } })
+
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await clock.advance(0)
+    expect(calls.n).toBe(1)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    expect((await percent(ui, 'desktop'))).toBe('8%')
+    await ui.unmount()
+  },
+)
+
+test(
+  'with the model bar off and a fresh 5-hour reading, the endpoint is not called',
+  { options: { showModel: false } },
+  async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', FIVE_ONLY)
+    const calls = endpoint(on, { five_hour: { utilization: 8, resets_at: null } })
+
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await clock.advance(0)
+    expect(calls.n).toBe(0)
+  },
+)
+
+test('a 5-hour reading taken this session is saved for the next one', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  const kv: Record<string, unknown> = {}
+  // eslint-disable-next-line
+  const hook = on as any
+  hook('store.get', (_: unknown, e: { key: string }) => ({ value: kv[e.key] ?? null }))
+  hook('store.set', (_: unknown, e: { key: string; value: unknown }) => {
+    kv[e.key] = e.value
+    return { value: null }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.session.measure({
+    context: { window: 200_000 },
+    rateLimits: [{ kind: 'five_hour', percentUsed: 33, resetsAt: new Date(NOW + 3600000).toISOString() }],
+    changed: ['rateLimits'],
+  })
+
+  expect(kv.lastFiveHour).toEqual({ percentUsed: 33, resetsAt: new Date(NOW + 3600000).toISOString(), at: NOW, isStale: false })
+})

@@ -11,3 +11,7 @@ This rests on the assumption that Claude Code's rate-limit snapshot names only t
 ## Dropping the model bar
 
 When the usage endpoint answers but names no limit for the configured model, the model reading and its stored copy are cleared, so a plan without per-model limits shows no frozen model bar. A failed or offline fetch keeps the last reading. A stored model reading past its reset is not carried into a new session. Last changed 2026-12-03 (0.6.0).
+
+## The 5-hour reading at session start
+
+Each 5-hour reading is saved, and a new session shows the saved one, dimmed and marked "last seen", while its window has not reset (with no reset time, for 5 hours). Sessions usually start more than 5 hours apart, so the session start also reads the 5-hour window from the usage endpoint, even with the model bar off; the endpoint is read for this only while the 5-hour reading is missing or old, and it never replaces a reading from the response headers. The endpoint's shape (`five_hour: { utilization, resets_at }`) is taken from Claude Code's own usage schema; any other shape changes nothing, and nothing about the plan is inferred from it. An expired window is never shown as 0%, since usage from other apps counts toward the same limit. Last changed 2026-12-03 (0.6.0).
