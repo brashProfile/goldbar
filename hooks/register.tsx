@@ -122,21 +122,25 @@ function findFable(body: unknown): Omit<ModelReading, 'at'> | null {
 
 let lastFetch = -Infinity
 
-function findFive(body: unknown): Pick<Reading, 'percentUsed' | 'resetsAt'> | null {
+function findWindow(body: unknown, key: 'five_hour' | 'seven_day'): Pick<Reading, 'percentUsed' | 'resetsAt'> | null {
   if (typeof body !== 'object' || body === null) return null
-  const w = (body as Record<string, unknown>).five_hour
+  const w = (body as Record<string, unknown>)[key]
   if (typeof w !== 'object' || w === null) return null
   const r = w as Record<string, unknown>
   if (typeof r.utilization !== 'number' || !Number.isFinite(r.utilization)) return null
   return { percentUsed: Math.round(r.utilization), resetsAt: typeof r.resets_at === 'string' ? r.resets_at : null }
 }
 
-const needsFive = async ($: EngineInterface) => cfg.showSession && (await read($, session))?.isStale !== false
+const fiveIsFresh = async ($: EngineInterface) => (await read($, session))?.isStale === false
+const weeklyIsFresh = async ($: EngineInterface) => (await read($, reading))?.isStale === false
+const needsFive = async ($: EngineInterface) => cfg.showSession && !(await fiveIsFresh($))
+const needsWeekly = async ($: EngineInterface) => cfg.showWeekly && !(await weeklyIsFresh($)) && !(await fiveIsFresh($))
 
 async function refreshUsage($: EngineInterface): Promise<void> {
   const now = await $.clock.now()
   const wantsFive = await needsFive($)
-  if ((!cfg.showModel && !wantsFive) || now - lastFetch < Math.max(0.5, cfg.modelRefreshMinutes) * 60_000) return
+  const wantsWeekly = await needsWeekly($)
+  if ((!cfg.showModel && !wantsFive && !wantsWeekly) || now - lastFetch < Math.max(0.5, cfg.modelRefreshMinutes) * 60_000) return
   lastFetch = now
   try {
     const auth = await $.session.authorize()
@@ -147,7 +151,13 @@ async function refreshUsage($: EngineInterface): Promise<void> {
     })
     if (!res.ok) return
     const body: unknown = JSON.parse(res.text)
-    const five = wantsFive ? findFive(body) : null
+    const week = wantsWeekly ? findWindow(body, 'seven_day') : null
+    if (week && !(await weeklyIsFresh($))) {
+      const fresh: Reading = { ...week, at: now, isStale: false }
+      await update($, reading, () => fresh)
+      await $.store.set(STORE_KEY, fresh)
+    }
+    const five = wantsFive ? findWindow(body, 'five_hour') : null
     if (five && (await needsFive($))) {
       const fresh: Reading = { ...five, at: now, isStale: false }
       await update($, session, () => fresh)

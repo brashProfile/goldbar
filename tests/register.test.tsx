@@ -726,3 +726,108 @@ test('a 5-hour reading taken this session is saved for the next one', async ($, 
 
   expect(kv.lastFiveHour).toEqual({ percentUsed: 33, resetsAt: new Date(NOW + 3600000).toISOString(), at: NOW, isStale: false })
 })
+
+const KEPT_WEEK = () => ({
+  lastWeekly: { percentUsed: 30, resetsAt: new Date(NOW + 5 * DAY).toISOString(), at: NOW - 2 * 3600000, isStale: false },
+})
+
+test('at session start the usage endpoint replaces a carried-over weekly reading', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on, KEPT_WEEK())
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+  endpoint(on, {
+    five_hour: { utilization: 6, resets_at: new Date(NOW + 3 * 3600000).toISOString() },
+    seven_day: { utilization: 41.6, resets_at: new Date(NOW + 3 * DAY).toISOString() },
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(0)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const weekly = await ui.find({ type: 'Text', text: '42%' })
+  expect(weekly).toBeTruthy()
+  expect(weekly?.props.dimColor).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /last seen/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: '↻ 3d 0h' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '6%' })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('with nothing saved, the endpoint fills the weekly bar before the first message', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+  endpoint(on, { five_hour: null, seven_day: { utilization: 18, resets_at: new Date(NOW + 2 * DAY).toISOString() } })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(0)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /no reading yet/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Weekly' })).toBeTruthy()
+  expect((await percent(ui, 'desktop'))).toBe('18%')
+  await ui.unmount()
+})
+
+test('a weekly reading from the response headers wins over the endpoint', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([{ kind: 'seven_day', percentUsed: 30, resetsAt: new Date(NOW + 3 * DAY).toISOString() }]))
+  endpoint(on, { seven_day: { utilization: 70, resets_at: null } })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(0)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '30%' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '70%' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test(
+  'with the model bar off and a carried-over weekly reading, the endpoint is read',
+  { options: { showModel: false } },
+  async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    mock.store(on, KEPT_WEEK())
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', () => usage([]))
+    const calls = endpoint(on, { seven_day: { utilization: 44, resets_at: new Date(NOW + 2 * DAY).toISOString() } })
+
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await clock.advance(0)
+    expect(calls.n).toBe(1)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    expect((await percent(ui, 'desktop'))).toBe('44%')
+    expect(await ui.find({ type: 'Text', text: /last seen/ })).toBeUndefined()
+    await ui.unmount()
+  },
+)
+
+test(
+  'on a plan with no weekly limit, the endpoint is not asked again once the 5-hour reading is fresh',
+  { options: { showModel: false } },
+  async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', () => usage([]))
+    on('turn.complete', () => ({ text: '' }))
+    const calls = endpoint(on, { five_hour: { utilization: 5, resets_at: null }, seven_day: null })
+
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await clock.advance(0)
+    expect(calls.n).toBe(1)
+
+    await clock.advance(10 * 60_000)
+    // eslint-disable-next-line
+    await ($.turn.complete as (a: unknown) => Promise<unknown>)({ answer: 'done' })
+    await clock.advance(0)
+    expect(calls.n).toBe(1)
+
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    expect(await ui.find({ type: 'Text', text: 'Weekly' })).toBeUndefined()
+    expect((await percent(ui, 'desktop'))).toBe('5%')
+    await ui.unmount()
+  },
+)
