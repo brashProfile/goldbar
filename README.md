@@ -93,7 +93,7 @@ Every color, label and count is a setting. In a terminal session run `/plugin`, 
 | `showResetTime` | `true` | The `↻` countdown to the weekly reset, or to the 5-hour reset when there is no weekly bar |
 | `pulse` | `true` | Pills swell left to right while Claude works |
 | `pulseSeconds` | `1.6` | Seconds for one swell to cross a bar |
-| `modelRefreshMinutes` | `2` | How often the model bar's figure is fetched, at most |
+| `refreshSeconds` | `30` | How often the figures are refreshed from the usage endpoint, shared by all open sessions (at least 15); replaces `modelRefreshMinutes` from 0.6 and earlier |
 | `islands` | `true` | Each group is its own rounded island with the page showing between them; off gives one flat bar with divider lines |
 | `gapColor` | `#191919` | Color painted between the islands; set it to the app's page background |
 | `islandGap` | `8` | Pixels between islands |
@@ -113,8 +113,9 @@ The islands are made by painting the page's color over the band between the grou
 ## How it works
 
 - The 5-hour and weekly figures come from the rate-limit readings Claude Code already receives with each response, so they update after every turn.
-- The Fable figure comes from the same usage endpoint the `/usage` screen reads, called with your own session's sign-in at most every two minutes. At the start of a session the same call also fills in the 5-hour and weekly figures, even with the model bar off, so the band shows current numbers before your first message. It is not a message to Claude, so it takes no turn. Nothing is sent anywhere else.
-- If that call fails, the weekly and 5-hour bars show the last reading they saw, dimmed, with "(last seen … ago)", until your first message, unless that window has since reset. With nothing to show, the band says "Usage limits: no reading yet" until your first message, and "none reported for this sign-in" if a turn ends with still nothing.
+- Between turns, and before your first message, the figures come from the same usage endpoint the `/usage` screen reads, called with your own session's sign-in. It is not a message to Claude, so it takes no turn. Nothing is sent anywhere else.
+- A timer checks every 30 seconds (`refreshSeconds`), in idle sessions too. It redraws the band, so the `↻` countdowns keep time, and calls the endpoint only for figures older than that. Open sessions share one call per period between them, as far as they can see each other's saved figures, and a refused call backs off from 2 up to 15 minutes, or as long as the server asks.
+- If the call fails, the weekly and 5-hour bars show the last reading they saw, dimmed, with "(last seen … ago)", until your first message, unless that window has since reset. With nothing to show, the band says "Usage limits: no reading yet" until your first message, and "none reported for this sign-in" if a turn ends with still nothing.
 - A reading with the 5-hour limit and no weekly one means the plan has no weekly limit: a weekly reading carried over from an earlier session is dropped. The model bar is dropped the same way when the usage endpoint reports no limit for that model.
 - Background tasks are counted when the call that starts them returns, and cleared when their completion notice arrives (a task with no notice drops off after 6 hours).
 - The band fits itself to any width. As it narrows, an island's inner padding tightens first; then the 5-hour and model pills squish into round beads, roll up into small ring gauges, and step aside; the weekly bar keeps its full size and countdown the longest, then squishes and finally rolls up into a ring too. With no weekly bar, the 5-hour bar plays that part.

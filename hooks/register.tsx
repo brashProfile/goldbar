@@ -15,6 +15,7 @@ const background = atom({ plugin: 'goldbar', key: 'background' } as const, 0)
 const tasks = atom({ plugin: 'goldbar', key: 'tasks' } as const, [] as BgTask[])
 const fable = atom({ plugin: 'goldbar', key: 'fable' } as const, null)
 const measured = atom({ plugin: 'goldbar', key: 'measured' } as const, false)
+const tick = atom({ plugin: 'goldbar', key: 'tick' } as const, 0)
 
 const expired = (resetsAt: string | null, at: number, now: number, windowMs = WEEK_MS) =>
   resetsAt !== null ? !(Date.parse(resetsAt) > now) : now - at >= windowMs
@@ -24,6 +25,10 @@ const noWeekly = (limits: readonly SessionRateLimit[]) =>
 
 const FABLE_KEY = 'lastFable'
 const FIVE_KEY = 'lastFiveHour'
+const POLL_KEY = 'nextPoll'
+const BACKOFF_MIN_MS = 2 * 60_000
+const BACKOFF_MAX_MS = 15 * 60_000
+const HUNG_MS = 2 * 60_000
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage?skip_spend=1'
 
 /** Every setting, with its default; `userConfig` in plugin.json lists them for the config menu. */
@@ -47,7 +52,7 @@ const DEFAULTS = {
   showResetTime: true,
   pulse: true,
   pulseSeconds: 1.6,
-  modelRefreshMinutes: 2,
+  refreshSeconds: 30,
   columnPixels: 8,
   islands: true,
   gapColor: '#191919',
@@ -120,7 +125,12 @@ function findFable(body: unknown): Omit<ModelReading, 'at'> | null {
   return null
 }
 
-let lastFetch = -Infinity
+let nextLocal = -Infinity
+let backoffMs = 0
+let pollingSince: number | null = null
+let timer: { cancel: () => void } | null = null
+
+const periodMs = () => Math.max(15, cfg.refreshSeconds) * 1000
 
 function findWindow(body: unknown, key: 'five_hour' | 'seven_day'): Pick<Reading, 'percentUsed' | 'resetsAt'> | null {
   if (typeof body !== 'object' || body === null) return null
@@ -131,51 +141,116 @@ function findWindow(body: unknown, key: 'five_hour' | 'seven_day'): Pick<Reading
   return { percentUsed: Math.round(r.utilization), resetsAt: typeof r.resets_at === 'string' ? r.resets_at : null }
 }
 
-const fiveIsFresh = async ($: EngineInterface) => (await read($, session))?.isStale === false
-const weeklyIsFresh = async ($: EngineInterface) => (await read($, reading))?.isStale === false
-const needsFive = async ($: EngineInterface) => cfg.showSession && !(await fiveIsFresh($))
-const needsWeekly = async ($: EngineInterface) => cfg.showWeekly && !(await weeklyIsFresh($)) && !(await fiveIsFresh($))
+const due = (r: { at: number; isStale?: boolean } | null, now: number) =>
+  r === null || r.isStale === true || now - r.at >= periodMs()
 
-async function refreshUsage($: EngineInterface): Promise<void> {
-  const now = await $.clock.now()
-  const wantsFive = await needsFive($)
-  const wantsWeekly = await needsWeekly($)
-  if ((!cfg.showModel && !wantsFive && !wantsWeekly) || now - lastFetch < Math.max(0.5, cfg.modelRefreshMinutes) * 60_000) return
-  lastFetch = now
+async function wanted($: EngineInterface, now: number) {
+  const five = await read($, session)
+  const week = await read($, reading)
+  const noWeeklyPlan = week === null && five !== null && !five.isStale
+  return {
+    five: cfg.showSession && due(five, now),
+    week: cfg.showWeekly && !noWeeklyPlan && due(week, now),
+    model: cfg.showModel && due(await read($, fable), now),
+  }
+}
+
+function isModelReading(v: unknown): v is ModelReading {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  return typeof r.name === 'string' && typeof r.percentUsed === 'number' && typeof r.at === 'number'
+}
+
+async function adopt($: EngineInterface, now: number): Promise<void> {
+  const recent = (at: number) => now - at < 2 * periodMs()
+  const newer = (s: Reading, cur: Reading | null) => cur === null || cur.isStale || cur.at < s.at
+  const w = await $.store.get(STORE_KEY)
+  if (isReading(w) && !w.isStale && recent(w.at) && newer(w, await read($, reading))) {
+    await update($, reading, () => ({ ...w, isStale: false }))
+  }
+  const f5 = await $.store.get(FIVE_KEY)
+  if (isReading(f5) && !f5.isStale && recent(f5.at) && newer(f5, await read($, session))) {
+    await update($, session, () => ({ ...f5, isStale: false }))
+  }
+  if (!cfg.showModel) return
+  const f = await $.store.get(FABLE_KEY)
+  if (!isModelReading(f) || !recent(f.at)) return
+  const cur = await read($, fable)
+  if (cur === null || cur.at < f.at) await update($, fable, () => f)
+}
+
+async function fetchUsage($: EngineInterface, start: number): Promise<{ ok: boolean; retryAfterMs: number }> {
   try {
     const auth = await $.session.authorize()
-    if (!auth) return
+    if (!auth) return { ok: true, retryAfterMs: 0 }
     const res = await $.http.fetch(USAGE_URL, {
       auth: auth.handle,
       headers: { 'anthropic-beta': 'oauth-2025-04-20' },
     })
-    if (!res.ok) return
+    if (!res.ok) {
+      const ra = Number(Object.entries(res.headers).find(([k]) => k.toLowerCase() === 'retry-after')?.[1])
+      return { ok: false, retryAfterMs: Number.isFinite(ra) && ra > 0 ? ra * 1000 : 0 }
+    }
     const body: unknown = JSON.parse(res.text)
-    const week = wantsWeekly ? findWindow(body, 'seven_day') : null
-    if (week && !(await weeklyIsFresh($))) {
-      const fresh: Reading = { ...week, at: now, isStale: false }
+    const week = findWindow(body, 'seven_day')
+    if (week !== null && due(await read($, reading), start)) {
+      const fresh: Reading = { ...week, at: start, isStale: false }
       await update($, reading, () => fresh)
       await $.store.set(STORE_KEY, fresh)
     }
-    const five = wantsFive ? findWindow(body, 'five_hour') : null
-    if (five && (await needsFive($))) {
-      const fresh: Reading = { ...five, at: now, isStale: false }
+    const five = findWindow(body, 'five_hour')
+    if (five !== null && due(await read($, session), start)) {
+      const fresh: Reading = { ...five, at: start, isStale: false }
       await update($, session, () => fresh)
       await $.store.set(FIVE_KEY, fresh)
     }
-    if (!cfg.showModel) return
+    if (!cfg.showModel) return { ok: true, retryAfterMs: 0 }
     const hit = findFable(body)
     if (!hit) {
       await update($, fable, () => null)
       await $.store.set(FABLE_KEY, null)
-      return
+      return { ok: true, retryAfterMs: 0 }
     }
-    const next: ModelReading = { ...hit, at: now }
+    const next: ModelReading = { ...hit, at: start }
     await update($, fable, () => next)
     await $.store.set(FABLE_KEY, next)
+    return { ok: true, retryAfterMs: 0 }
   } catch {
-    // Offline or a changed answer: keep the last reading.
+    return { ok: false, retryAfterMs: 0 }
   }
+}
+
+async function refresh($: EngineInterface): Promise<void> {
+  const now = await $.clock.now()
+  if (pollingSince !== null && now - pollingSince < HUNG_MS) return
+  pollingSince = now
+  try {
+    await adopt($, now)
+    const want = await wanted($, now)
+    if (!want.five && !want.week && !want.model) return
+    if (now < nextLocal) return
+    const shared = await $.store.get(POLL_KEY)
+    if (typeof shared === 'number' && now < shared) return
+    nextLocal = now + periodMs()
+    await $.store.set(POLL_KEY, nextLocal)
+    const result = await fetchUsage($, now)
+    if (result.ok) {
+      backoffMs = 0
+      return
+    }
+    backoffMs = Math.min(BACKOFF_MAX_MS, Math.max(BACKOFF_MIN_MS, backoffMs * 2))
+    nextLocal = now + Math.max(backoffMs, result.retryAfterMs)
+    await $.store.set(POLL_KEY, nextLocal)
+  } catch {
+    return
+  } finally {
+    if (pollingSince === now) pollingSince = null
+  }
+}
+
+async function onTick($: EngineInterface): Promise<void> {
+  await update($, tick, n => (n ?? 0) + 1)
+  await refresh($)
 }
 
 const PILL_MAX = 22
@@ -527,7 +602,9 @@ export const register: Register = (on, options) => {
         await update($, session, () => ({ ...kept, isStale: true }))
       }
     }
-    void refreshUsage($)
+    timer?.cancel()
+    timer = $.clock.every(periodMs(), () => void onTick($))
+    void refresh($)
     if (hasWeekly) return result
     if (noWeekly(rateLimits)) {
       await $.store.set(STORE_KEY, null)
@@ -589,7 +666,7 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.complete', async ($, e, next) => {
-    void refreshUsage($)
+    void refresh($)
     await update($, measured, () => true)
     return next(e)
   })
@@ -607,6 +684,7 @@ export const register: Register = (on, options) => {
     const f = cfg.showModel ? await read($, fable) : null
     const five = cfg.showSession ? await read($, session) : null
     const bg = await read($, background)
+    await read($, tick)
 
     type Lead = { id: 'weekly' | 'session' | 'model'; label: string; used: number; resetsAt: string | null; ms: number; period: string; staleAt: number | null }
     const lead: Lead | null =
@@ -616,13 +694,16 @@ export const register: Register = (on, options) => {
       : null
 
     if (lead === null) {
+      const hidden = (await read($, reading)) !== null || (await read($, session)) !== null || (await read($, fable)) !== null
       const done = await read($, measured)
       return (
         <Box>
           <Text dimColor wrap="truncate-end">
-            {done
-              ? 'Usage limits: none reported for this sign-in'
-              : 'Usage limits: no reading yet, they show after your next message'}
+            {hidden
+              ? 'Usage limits: the bars for this plan are turned off in settings'
+              : done
+                ? 'Usage limits: none reported for this sign-in'
+                : 'Usage limits: no reading yet, they show after your next message'}
           </Text>
         </Box>
       )

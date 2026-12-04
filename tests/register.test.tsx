@@ -805,8 +805,8 @@ test(
 )
 
 test(
-  'on a plan with no weekly limit, the endpoint is not asked again once the 5-hour reading is fresh',
-  { options: { showModel: false } },
+  'on a plan with no weekly limit and only the weekly bar on, the timer never asks for a weekly figure',
+  { options: { showModel: false, showSession: false } },
   async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     mock.store(on)
@@ -827,7 +827,149 @@ test(
 
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
     expect(await ui.find({ type: 'Text', text: 'Weekly' })).toBeUndefined()
-    expect((await percent(ui, 'desktop'))).toBe('5%')
+    expect(await ui.find({ type: 'Text', text: /turned off in settings/ })).toBeTruthy()
     await ui.unmount()
   },
 )
+
+test('every 30 seconds the timer refreshes the figures from the endpoint', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', FIVE_ONLY)
+  let n = 0
+  on('session.authorize', () => ({ value: { handle: 'h', kind: 'bearer' } }))
+  on('http.fetch', () => {
+    n++
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ five_hour: { utilization: 20 + n, resets_at: null } }) } }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(0)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await percent(ui, 'desktop'))).toBe('12%')
+
+  await clock.advance(29_000)
+  expect((await percent(ui, 'desktop'))).toBe('12%')
+  await clock.advance(1_000)
+  expect((await percent(ui, 'desktop'))).toBe(`${20 + n}%`)
+  const after = n
+  await clock.advance(30_000)
+  expect(n).toBe(after + 1)
+  await ui.unmount()
+})
+
+test(
+  'refreshSeconds sets the period, with a floor of 15 seconds',
+  { options: { refreshSeconds: 5 } },
+  async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', () => usage([]))
+    const calls = endpoint(on, { five_hour: { utilization: 3, resets_at: null } })
+
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await clock.advance(0)
+    expect(calls.n).toBe(1)
+    await clock.advance(60_000)
+    expect(calls.n).toBe(5)
+  },
+)
+
+test('the countdown keeps time while idle, with no request', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', FIVE_ONLY)
+  let fetched = 0
+  on('http.fetch', () => {
+    fetched++
+    return { value: { status: 200, ok: true, headers: {}, text: '{}' } }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '↻ 2h 0m' })).toBeTruthy()
+  await clock.advance(10 * 60_000)
+  expect(await ui.find({ type: 'Text', text: '↻ 1h 50m' })).toBeTruthy()
+  expect(fetched).toBe(0)
+  await ui.unmount()
+})
+
+test('a fresh reading from a turn is not replaced by a fetch made for the model bar', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', FIVE_ONLY)
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  const calls = endpoint(on, { five_hour: { utilization: 99, resets_at: null }, model_scoped: [] })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(20_000)
+  await $.session.measure({
+    context: { window: 200_000 },
+    rateLimits: [{ kind: 'five_hour', percentUsed: 13 }],
+    changed: ['rateLimits'],
+  })
+  await clock.advance(10_000)
+  expect(calls.n).toBe(2)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await percent(ui, 'desktop'))).toBe('13%')
+  await ui.unmount()
+})
+
+test('a refused request backs off, honouring Retry-After', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+  let n = 0
+  let retryAfter: string | undefined
+  on('session.authorize', () => ({ value: { handle: 'h', kind: 'bearer' } }))
+  on('http.fetch', () => {
+    n++
+    return { value: { status: 429, ok: false, headers: retryAfter ? { 'Retry-After': retryAfter } : {}, text: '' } }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(0)
+  expect(n).toBe(1)
+  await clock.advance(90_000)
+  expect(n).toBe(1)
+  await clock.advance(30_000)
+  expect(n).toBe(2)
+  await clock.advance(3 * 60_000)
+  expect(n).toBe(2)
+  retryAfter = '600'
+  await clock.advance(60_000)
+  expect(n).toBe(3)
+  await clock.advance(9 * 60_000)
+  expect(n).toBe(3)
+  await clock.advance(60_000)
+  expect(n).toBe(4)
+})
+
+test('a session uses what another session fetched moments ago instead of asking again', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on, {
+    nextPoll: NOW + 20_000,
+    lastFiveHour: { percentUsed: 44, resetsAt: new Date(NOW + 3600000).toISOString(), at: NOW - 10_000, isStale: false },
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => usage([]))
+  const calls = endpoint(on, { five_hour: { utilization: 45, resets_at: null } })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(0)
+  expect(calls.n).toBe(0)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const value = await ui.find({ type: 'Text', text: '44%' })
+  expect(value?.props.dimColor).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /last seen/ })).toBeUndefined()
+
+  await clock.advance(30_000)
+  expect(calls.n).toBe(1)
+  expect((await percent(ui, 'desktop'))).toBe('45%')
+  await ui.unmount()
+})
