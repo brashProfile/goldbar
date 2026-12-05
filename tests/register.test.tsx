@@ -476,6 +476,31 @@ test('a spinner shows while background work runs', async ($, on) => {
   await ui.unmount()
 })
 
+test('a finished background task is cleared at the end of the turn when no append reached goldbar', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () =>
+    usage([{ kind: 'seven_day', percentUsed: 30, resetsAt: new Date(NOW + 3 * DAY).toISOString() }]),
+  )
+  on('tool.call', () => ({ result: { text: 'Command running in background with ID: b0u74psa3.' } }))
+  on('session.messages', () => ({
+    value: [
+      { role: 'user', uuid: 'm1', text: '<task-notification><task-id>b0u74psa3</task-id><status>completed</status></task-notification>', toolUses: [] },
+    ],
+  }))
+  on('turn.complete', () => ({ text: '' }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await $.tool.call({ tool: 'Bash', command: 'sleep 90', run_in_background: true })
+  expect((await ui.findAll({ type: 'Svg' })).some(x => x.props.alt === '1 background task running')).toBe(true)
+
+  // eslint-disable-next-line
+  await ($.turn.complete as (a: unknown) => Promise<unknown>)({ answer: 'done' })
+  expect((await ui.findAll({ type: 'Svg' })).some(x => x.props.alt === 'No background tasks running')).toBe(true)
+  await ui.unmount()
+})
+
 test(
   'options change pill counts, labels, colors and which bars show',
   { options: { weeklyPills: 7, weeklyLabel: 'Week', labelColor: '#123456', showSession: false, showBackground: false } },
@@ -1013,11 +1038,11 @@ test('each tick sweeps one light across the whole band without redrawing the bar
   await ui.redraw(working)
   expect((await sheen(ui))[0]).toContain('begin="-0.40s"')
 
-  await clock.advance(2000)
+  await clock.advance(2100)
   await ui.redraw(working)
   expect(await sheen(ui)).toHaveLength(0)
 
-  await clock.advance(30_000 - 2400)
+  await clock.advance(30_000 - 2500)
   const second = await sheen(ui)
   expect(second[0]).toContain('begin="0.00s"')
   expect(second[0]).not.toBe(first[0])

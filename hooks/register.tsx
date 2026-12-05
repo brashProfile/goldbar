@@ -131,6 +131,7 @@ let backoffMs = 0
 let pollingSince: number | null = null
 let timer: { cancel: () => void } | null = null
 let shineAt = -Infinity
+const RECENT_MESSAGES = 50
 
 const periodMs = () => Math.max(15, cfg.refreshSeconds) * 1000
 
@@ -395,17 +396,18 @@ function trimSvg(w: number): string {
 }
 const TRIM_W = 600, TRIM_TILES = 4
 
-const SHINE_S = 1.6
-const SHINE_MS = 2000
+const SHINE_S = 2
+const SHINE_MS = 2500
 const SHINE_W = 44
 const SHINE_OPACITY = 0.8
+const SHINE_REACH = 220
 
 function sheenTiles(begin: number, token: number, bandPx: number): string[] {
   const h = coverH()
   const lean = Math.round(h * 0.35)
   const strip = TRIM_W * TRIM_TILES
-  const from = strip / 2 - bandPx / 2 - SHINE_W - lean
-  const to = strip / 2 + bandPx / 2
+  const from = strip / 2 - bandPx / 2 - SHINE_REACH - SHINE_W - lean
+  const to = strip / 2 + bandPx / 2 + SHINE_REACH
   const base = hex2rgb(cfg.goldStart) ?? hex2rgb(DEFAULTS.goldStart)!
   const tint = (k: number) => '#' + base.map(v => Math.round(v + (255 - v) * k).toString(16).padStart(2, '0')).join('')
   const rich = tint(0.2)
@@ -702,6 +704,14 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      try {
+        const all = await $.session.messages()
+        if (!('deny' in all)) await clearFinished($, JSON.stringify(all.slice(-RECENT_MESSAGES)))
+      } catch {
+        // ignore
+      }
+    }
     void refresh($)
     await update($, measured, () => true)
     return next(e)
@@ -801,9 +811,11 @@ export const register: Register = (on, options) => {
 
       const since = now - shineAt
       const sheen = !cfg.shimmer || since < 0 || since >= SHINE_MS ? null : (
-        <Box position="absolute" top={-2} bottom={-2} left={-220} right={-220} flexDirection="row" justifyContent="center" alignItems="center">
+        <Box position="absolute" top={-2} bottom={-2} left={-SHINE_REACH} right={-SHINE_REACH} flexDirection="row" justifyContent="center" alignItems="center">
           {sheenTiles(-since / 1000, t, e.props.bodyColumns * Math.max(4, cfg.columnPixels)).map(source => (
-            <Svg source={source} alt="shimmer" width={TRIM_W} height={coverH()} />
+            <Box flexShrink={0}>
+              <Svg source={source} alt="shimmer" width={TRIM_W} height={coverH()} />
+            </Box>
           ))}
         </Box>
       )
