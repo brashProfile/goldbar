@@ -813,9 +813,7 @@ export const register: Register = (on, options) => {
       const sheen = !cfg.shimmer || since < 0 || since >= SHINE_MS ? null : (
         <Box position="absolute" top={-2} bottom={-2} left={-SHINE_REACH} right={-SHINE_REACH} flexDirection="row" justifyContent="center" alignItems="center">
           {sheenTiles(-since / 1000, t, e.props.bodyColumns * Math.max(4, cfg.columnPixels)).map(source => (
-            <Box flexShrink={0}>
-              <Svg source={source} alt="shimmer" width={TRIM_W} height={coverH()} />
-            </Box>
+            <Svg source={source} alt="shimmer" width={TRIM_W} height={coverH()} />
           ))}
         </Box>
       )
