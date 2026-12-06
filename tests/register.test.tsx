@@ -1004,6 +1004,7 @@ const usedBars = async (ui: { findAll: (q: { type: string }) => Promise<{ props:
 const sheen = async (ui: { findAll: (q: { type: string }) => Promise<{ props: Record<string, unknown> }[]> }) =>
   (await ui.findAll({ type: 'Svg' })).filter(b => b.props.alt === 'shimmer').map(b => String(b.props.source))
 const sweepFrom = (source: string) => Number(/values="(-?[\d.]+) 0;/.exec(source)?.[1])
+const sweepTo = (source: string) => Number(/values="-?[\d.]+ 0;(-?[\d.]+) 0"/.exec(source)?.[1])
 const gaugeBar = async (ui: { findAll: (q: { type: string; in?: string }) => Promise<{ text: string; props: Record<string, unknown> }[]> }) =>
   JSON.stringify(
     (await ui.findAll({ type: 'Text', in: 'gauge' }))
@@ -1032,21 +1033,45 @@ test('each tick sweeps one light across the whole band without redrawing the bar
   expect(first).toHaveLength(4)
   expect(first.every(s => s.includes('begin="0.00s"'))).toBe(true)
   expect(sweepFrom(first[0]!) - sweepFrom(first[1]!)).toBe(600)
+  expect(sweepFrom(first[0]!) + 61).toBeLessThan(1200 - 560)
+  expect(sweepTo(first[0]!)).toBeGreaterThan(1200 + 560)
+  expect(first.some(s => /<g[^>]*\sopacity=/.test(s))).toBe(false)
+  expect(first.every(s => s.includes('translate(-9999 0)') && s.includes('fill="remove"'))).toBe(true)
   expect(await usedBars(ui)).toEqual(bars)
 
   await clock.advance(400)
   await ui.redraw(working)
   expect((await sheen(ui))[0]).toContain('begin="-0.40s"')
 
-  await clock.advance(2100)
+  await clock.advance(2000)
   await ui.redraw(working)
   expect(await sheen(ui)).toHaveLength(0)
 
-  await clock.advance(30_000 - 2500)
+  await clock.advance(30_000 - 2400)
   const second = await sheen(ui)
   expect(second[0]).toContain('begin="0.00s"')
   expect(second[0]).not.toBe(first[0])
   expect(await usedBars(ui)).toEqual(bars)
+  await ui.unmount()
+})
+
+test('a band wider than four tiles gets enough tiles to hold the whole sweep', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', BOTH)
+  quietEndpoint(on)
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns: 400 } })
+  await clock.advance(30_000)
+  const tiles = await sheen(ui)
+  const run = tiles.length * 600
+  expect(tiles.length).toBeGreaterThan(4)
+  expect(sweepFrom(tiles[0]!)).toBeGreaterThanOrEqual(0)
+  expect(sweepFrom(tiles[0]!) + 61).toBeLessThan(run / 2 - 1600)
+  expect(sweepTo(tiles[0]!)).toBeGreaterThan(run / 2 + 1600)
+  expect(sweepTo(tiles[0]!) + 61).toBeLessThanOrEqual(run)
   await ui.unmount()
 })
 

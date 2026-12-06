@@ -396,36 +396,46 @@ function trimSvg(w: number): string {
 }
 const TRIM_W = 600, TRIM_TILES = 4
 
-const SHINE_S = 2
-const SHINE_MS = 2500
+const SHINE_S = 1.5
 const SHINE_W = 44
 const SHINE_OPACITY = 0.8
-const SHINE_REACH = 220
+const SHINE_REST = -9999
 
-function sheenTiles(begin: number, token: number, bandPx: number): string[] {
+type SheenPath = { from: number; to: number; tiles: number; seconds: number }
+
+function sheenPath(bandPx: number): SheenPath {
+  const light = SHINE_W + Math.round(coverH() * 0.35)
+  const reach = Math.round(bandPx * 0.12) + 40
+  const span = bandPx + 2 * reach + light
+  const tiles = Math.max(TRIM_TILES, Math.ceil((span + light) / TRIM_W))
+  const mid = (tiles * TRIM_W) / 2
+  return {
+    from: mid - bandPx / 2 - reach - light,
+    to: mid + bandPx / 2 + reach,
+    tiles,
+    seconds: (SHINE_S * span) / (bandPx + light),
+  }
+}
+
+function sheenTiles(begin: number, token: number, path: SheenPath): string[] {
   const h = coverH()
   const lean = Math.round(h * 0.35)
-  const strip = TRIM_W * TRIM_TILES
-  const from = strip / 2 - bandPx / 2 - SHINE_REACH - SHINE_W - lean
-  const to = strip / 2 + bandPx / 2 + SHINE_REACH
   const base = hex2rgb(cfg.goldStart) ?? hex2rgb(DEFAULTS.goldStart)!
   const tint = (k: number) => '#' + base.map(v => Math.round(v + (255 - v) * k).toString(16).padStart(2, '0')).join('')
   const rich = tint(0.2)
   const core = tint(0.55)
+  const stop = (offset: number, color: string, k: number) =>
+    `<stop offset="${offset}" stop-color="${color}" stop-opacity="${+(k * SHINE_OPACITY).toFixed(2)}"/>`
   const grad =
     `<linearGradient id="g${token}" x1="0" y1="0" x2="1" y2="0">` +
-    `<stop offset="0" stop-color="${rich}" stop-opacity="0"/>` +
-    `<stop offset="0.3" stop-color="${rich}" stop-opacity="0.6"/>` +
-    `<stop offset="0.5" stop-color="${core}" stop-opacity="1"/>` +
-    `<stop offset="0.7" stop-color="${rich}" stop-opacity="0.6"/>` +
-    `<stop offset="1" stop-color="${rich}" stop-opacity="0"/>` +
+    stop(0, rich, 0) + stop(0.3, rich, 0.6) + stop(0.5, core, 1) + stop(0.7, rich, 0.6) + stop(1, rich, 0) +
     `</linearGradient>`
-  return Array.from({ length: TRIM_TILES }, (_, k) => {
-    const a = from - k * TRIM_W
-    const b = to - k * TRIM_W
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${TRIM_W}" height="${h}" viewBox="0 0 ${TRIM_W} ${h}"><defs>${grad}</defs><g opacity="${SHINE_OPACITY}"><g transform="translate(${a} 0)">` +
-      `<animateTransform attributeName="transform" type="translate" values="${a} 0;${b} 0" dur="${SHINE_S}s" begin="${begin.toFixed(2)}s" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines="0.4 0 0.2 1"/>` +
-      `<path d="M${lean} 0H${lean + SHINE_W}L${SHINE_W} ${h}H0Z" fill="url(#g${token})"/></g></g></svg>`
+  return Array.from({ length: path.tiles }, (_, k) => {
+    const a = path.from - k * TRIM_W
+    const b = path.to - k * TRIM_W
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${TRIM_W}" height="${h}" viewBox="0 0 ${TRIM_W} ${h}"><defs>${grad}</defs><g transform="translate(${SHINE_REST} 0)">` +
+      `<animateTransform attributeName="transform" type="translate" values="${a} 0;${b} 0" dur="${path.seconds.toFixed(2)}s" begin="${begin.toFixed(2)}s" fill="remove"/>` +
+      `<path d="M${lean} 0H${lean + SHINE_W}L${SHINE_W} ${h}H0Z" fill="url(#g${token})"/></g></svg>`
   })
 }
 
@@ -810,9 +820,10 @@ export const register: Register = (on, options) => {
       const divider = sh.hasDividers ? <Text color={cfg.dividerColor}>│</Text> : null
 
       const since = now - shineAt
-      const sheen = !cfg.shimmer || since < 0 || since >= SHINE_MS ? null : (
-        <Box position="absolute" top={-2} bottom={-2} left={-SHINE_REACH} right={-SHINE_REACH} flexDirection="row" justifyContent="center" alignItems="center">
-          {sheenTiles(-since / 1000, t, e.props.bodyColumns * Math.max(4, cfg.columnPixels)).map(source => (
+      const sweep = sheenPath(e.props.bodyColumns * Math.max(4, cfg.columnPixels))
+      const sheen = !cfg.shimmer || since < 0 || since >= sweep.seconds * 1000 ? null : (
+        <Box position="absolute" top={-2} bottom={-2} left={-220} right={-220} flexDirection="row" justifyContent="center" alignItems="center">
+          {sheenTiles(-since / 1000, t, sweep).map(source => (
             <Svg source={source} alt="shimmer" width={TRIM_W} height={coverH()} />
           ))}
         </Box>
