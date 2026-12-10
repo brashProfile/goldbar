@@ -526,6 +526,224 @@ test(
   },
 )
 
+const grounds = async (ui: { findAll: (q: { type: string }) => Promise<{ props: Record<string, unknown> }[]> }) =>
+  (await ui.findAll({ type: 'Box' })).map(b => b.props.backgroundColor).filter(c => c !== undefined)
+const piece = async (ui: { findAll: (q: { type: string }) => Promise<{ props: Record<string, unknown> }[]> }, alt: RegExp) =>
+  (await ui.findAll({ type: 'Svg' })).filter(b => alt.test(String(b.props.alt))).map(b => String(b.props.source))
+const covers = async (ui: { findAll: (q: { type: string }) => Promise<{ props: Record<string, unknown> }[]> }) =>
+  (await ui.findAll({ type: 'Svg' }))
+    .filter(b => ['gap', 'trim'].includes(String(b.props.alt)) || /background task/.test(String(b.props.alt)))
+    .map(b => String(b.props.source))
+
+test('by default the colors follow the app: dark, with a light override the app\'s light mode picks', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', BOTH)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const pieces = await covers(ui)
+  expect(pieces.length).toBeGreaterThan(4)
+  expect(pieces.every(s => s.includes('fill="#191919" class="lg"'))).toBe(true)
+  expect(pieces.every(s => s.includes('<style>@media (prefers-color-scheme: light){.lg{fill:#ffffff}.lv{fill:#8a6200}}</style>'))).toBe(true)
+  expect((await piece(ui, /background task/))[0]).toContain('fill="#b88400" class="lv"')
+  expect((await ui.find({ type: 'Text', text: /^\d+%$/ }))?.props.color).toBe('#a27500')
+  expect((await ui.find({ type: 'Text', text: 'Weekly' }))?.props.color).toBe('#805500')
+  await ui.unmount()
+})
+
+test(
+  'colorMode dark keeps the dark colors whatever the app shows',
+  { options: { colorMode: 'dark' } },
+  async ($, on) => {
+    mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', BOTH)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const pieces = await covers(ui)
+    expect(pieces.every(s => s.includes('fill="#191919"'))).toBe(true)
+    expect(pieces.some(s => s.includes('<style>') || s.includes('class='))).toBe(false)
+    expect((await ui.find({ type: 'Text', text: /^\d+%$/ }))?.props.color).toBe('#b88400')
+    await ui.unmount()
+  },
+)
+
+test(
+  'following the app, a color the person set stays the same in both modes',
+  { options: { gapColor: '#faf9f5', valueColor: '#333333' } },
+  async ($, on) => {
+    mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', BOTH)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const pieces = await covers(ui)
+    expect(pieces.every(s => s.includes('fill="#faf9f5"') && !s.includes('<style>'))).toBe(true)
+    expect((await ui.find({ type: 'Text', text: /^\d+%$/ }))?.props.color).toBe('#333333')
+    await ui.unmount()
+  },
+)
+
+test(
+  'following the app, the flat band\'s divider lines switch too',
+  { options: { islands: false } },
+  async ($, on) => {
+    mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', BOTH)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const line = await ui.find({ type: 'Text', text: '│' })
+    expect(line?.props.color).toBeUndefined()
+    expect(line?.props.dimColor).toBe(true)
+    expect(await grounds(ui)).toEqual([])
+    await ui.unmount()
+  },
+)
+
+test(
+  'colorMode light paints the space around the islands white and darkens the numbers',
+  { options: { colorMode: 'light' } },
+  async ($, on) => {
+    mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', BOTH)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const pieces = await covers(ui)
+    expect(pieces.length).toBeGreaterThan(4)
+    expect(pieces.every(s => s.includes('fill="#ffffff"'))).toBe(true)
+    expect(pieces.some(s => s.includes('#191919'))).toBe(false)
+    expect((await ui.find({ type: 'Text', text: /^\d+%$/ }))?.props.color).toBe('#8a6200')
+    expect((await ui.find({ type: 'Text', text: 'Weekly' }))?.props.color).toBe('#805500')
+    await ui.unmount()
+  },
+)
+
+test('by default the islands are the app\'s own band showing through, with nothing painted in them', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', BOTH)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await grounds(ui)).toEqual([])
+  expect((await covers(ui)).some(s => s.includes('#f3f3f3'))).toBe(false)
+  await ui.unmount()
+})
+
+test(
+  'colorMode light paints the islands light: the row, the edges the row may not reach, and both ends',
+  { options: { colorMode: 'light' } },
+  async ($, on) => {
+    mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', BOTH)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    expect(await grounds(ui)).toEqual(['#f3f3f3'])
+    const trim = await piece(ui, /^trim$/)
+    expect(trim).toHaveLength(4)
+    expect(trim[0]).toContain('<path fill="#f3f3f3" d="M0 14H600V16H0Z M0 32H600V34H0Z"/>')
+    const ring = await piece(ui, /background task/)
+    expect(ring[0]).toContain('<rect x="10" y="14" width="20" height="20" rx="10" fill="#f3f3f3"/>')
+    const gaps = await piece(ui, /^gap$/)
+    expect(gaps.at(-1)).toContain('x="0" y="14" width="20" height="20" fill="#f3f3f3"/>')
+    expect(gaps[0]).not.toContain('#f3f3f3')
+    await ui.unmount()
+  },
+)
+
+test(
+  'colorMode light with no ring paints the plain left end too',
+  { options: { colorMode: 'light', showBackground: false } },
+  async ($, on) => {
+    mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', BOTH)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const gaps = await piece(ui, /^gap$/)
+    expect(gaps[0]).toContain('<rect x="0" y="14" width="20" height="20" fill="#f3f3f3"/>')
+    expect(gaps.at(-1)).toContain('fill="#f3f3f3"/>')
+    await ui.unmount()
+  },
+)
+
+test(
+  'islandColor paints the islands in any mode, and full-height islands get their edges from the trim',
+  { options: { islandColor: '#202830', islandHeight: 40 } },
+  async ($, on) => {
+    mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', BOTH)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    expect(await grounds(ui)).toEqual(['#202830'])
+    const trim = await piece(ui, /^trim$/)
+    expect(trim).toHaveLength(4)
+    expect(trim[0]).toContain('<path fill="#202830" d="M0 4H600V16H0Z M0 32H600V44H0Z"/>')
+    expect(trim[0]).toContain('fill="#191919"')
+    await ui.unmount()
+  },
+)
+
+test(
+  'colorMode light gives the flat band a light row',
+  { options: { colorMode: 'light', islands: false } },
+  async ($, on) => {
+    mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', BOTH)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    expect(await grounds(ui)).toEqual(['#f3f3f3'])
+    await ui.unmount()
+  },
+)
+
+test(
+  'colorMode light keeps a color the person set themselves',
+  { options: { colorMode: 'light', gapColor: '#faf9f5', valueColor: '#333333', islandColor: '#eeeeee' } },
+  async ($, on) => {
+    mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', BOTH)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const pieces = await covers(ui)
+    expect(pieces.every(s => s.includes('fill="#faf9f5"'))).toBe(true)
+    expect(await grounds(ui)).toEqual(['#eeeeee'])
+    expect((await ui.find({ type: 'Text', text: /^\d+%$/ }))?.props.color).toBe('#333333')
+    await ui.unmount()
+  },
+)
+
+test(
+  'colorMode light lightens the flat band\'s divider lines',
+  { options: { colorMode: 'light', islands: false } },
+  async ($, on) => {
+    mock.clock(on, { now: NOW })
+    mock.store(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.usage', BOTH)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    expect((await ui.find({ type: 'Text', text: '│' }))?.props.color).toBe('#d4d4d4')
+    await ui.unmount()
+  },
+)
+
 test(
   'islandHeight at the band height keeps full-height islands, with no trim',
   { options: { islandHeight: 40 } },

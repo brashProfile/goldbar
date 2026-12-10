@@ -77,6 +77,13 @@
       "description": "Pills in the model bar (1 to 14).",
       "default": 5
     },
+    "colorMode": {
+      "type": "string",
+      "title": "Color mode",
+      "description": "auto follows the app's light or dark appearance; light or dark keeps one look whatever the app shows. A color you set yourself is kept in every mode.",
+      "options": ["auto", "light", "dark"],
+      "default": "auto"
+    },
     "goldStart": {
       "type": "string",
       "title": "First pill color",
@@ -164,8 +171,14 @@
     "gapColor": {
       "type": "string",
       "title": "Gap color",
-      "description": "Hex color painted between the islands. Set it to the app's page background (dark mode: #191919).",
+      "description": "Hex color painted between the islands. Set it to the app's page background (dark: #191919, light: #ffffff; Color mode switches between them for you).",
       "default": "#191919"
+    },
+    "islandColor": {
+      "type": "string",
+      "title": "Island color",
+      "description": "Hex color painted inside the islands. Leave empty to let the app's own band show through (Color mode light sets #f3f3f3 for you).",
+      "default": ""
     },
     "islandGap": {
       "type": "number",

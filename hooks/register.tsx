@@ -62,10 +62,23 @@ const DEFAULTS = {
   bandPadding: 8,
   bounce: true,
   shimmer: true,
+  colorMode: 'auto',
+  islandColor: '',
 }
 type Config = typeof DEFAULTS
 
+const LIGHT = {
+  gapColor: '#ffffff',
+  valueColor: '#8a6200',
+  dividerColor: '#d4d4d4',
+} satisfies Partial<Config>
+const LIGHT_ISLAND = '#f3f3f3'
+const EVEN_VALUE = '#a27500'
+type Switching = keyof typeof LIGHT
+type LightColors = Partial<Record<Switching, string>>
+
 let cfg: Config = DEFAULTS
+let light: LightColors = {}
 
 function readConfig(options: PluginOptions): Config {
   const out: Record<string, unknown> = { ...DEFAULTS }
@@ -77,9 +90,37 @@ function readConfig(options: PluginOptions): Config {
     else if (typeof d === 'string' && typeof v === 'string' && v.trim() !== '') out[k] = v.trim()
   }
   const c = out as Config
+  c.colorMode = c.colorMode === 'light' || c.colorMode === 'dark' ? c.colorMode : 'auto'
+  if (c.colorMode === 'light') {
+    for (const k of Object.keys(LIGHT) as Switching[]) {
+      if (c[k] === DEFAULTS[k]) c[k] = LIGHT[k]
+    }
+    if (c.islandColor === '') c.islandColor = LIGHT_ISLAND
+  }
   const pills = (n: number) => Math.max(1, Math.min(14, Math.round(n)))
   return { ...c, sessionPills: pills(c.sessionPills), weeklyPills: pills(c.weeklyPills), modelPills: pills(c.modelPills) }
 }
+
+function lightColors(c: Config): LightColors {
+  const out: LightColors = {}
+  if (c.colorMode !== 'auto') return out
+  for (const k of Object.keys(LIGHT) as Switching[]) {
+    if (c[k] === DEFAULTS[k]) out[k] = LIGHT[k]
+  }
+  return out
+}
+
+const LIGHT_CLASS = { gapColor: 'lg', valueColor: 'lv' } as const
+const fillOf = (k: keyof typeof LIGHT_CLASS) =>
+  light[k] === undefined ? `fill="${cfg[k]}"` : `fill="${cfg[k]}" class="${LIGHT_CLASS[k]}"`
+function lightCss(): string {
+  const rules = (Object.keys(LIGHT_CLASS) as Array<keyof typeof LIGHT_CLASS>)
+    .filter(k => light[k] !== undefined)
+    .map(k => `.${LIGHT_CLASS[k]}{fill:${light[k]}}`)
+    .join('')
+  return rules === '' ? '' : `<style>@media (prefers-color-scheme: light){${rules}}</style>`
+}
+const valueText = () => light.valueColor === undefined ? cfg.valueColor : EVEN_VALUE
 
 const hex2rgb = (h: string): [number, number, number] | null => {
   const m = /^#?([0-9a-f]{6})$/i.exec(h)
@@ -391,9 +432,12 @@ function zone(): { r: number; top: number; bot: number } {
 /** The band above and below the islands, painted in the page's color: one
  * tile `w` wide of a run laid across the whole band. */
 function trimSvg(w: number): string {
-  const { top, bot } = zone(), h = coverH()
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><path fill="${cfg.gapColor}" d="M0 0H${w}V${top}H0Z M0 ${bot}H${w}V${h}H0Z"/></svg>`
+  const { top, bot } = zone(), h = coverH(), mid = h / 2
+  const edges = cfg.islandColor === '' || top >= mid - CONTENT_HALF ? ''
+    : `<path fill="${cfg.islandColor}" d="M0 ${top}H${w}V${mid - CONTENT_HALF}H0Z M0 ${mid + CONTENT_HALF}H${w}V${bot}H0Z"/>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${lightCss()}${edges}<path ${fillOf('gapColor')} d="M0 0H${w}V${top}H0Z M0 ${bot}H${w}V${h}H0Z"/></svg>`
 }
+const CONTENT_HALF = 8
 const TRIM_W = 600, TRIM_TILES = 4
 
 const SHINE_S = 1.5
@@ -444,7 +488,7 @@ function cutSvg(): { source: string; width: number } {
   const { r, top, bot } = zone()
   const g = Math.max(2, cfg.islandGap), w = 2 * r + g, h = coverH()
   const d = `M0 0H${w}V${h}H0Z M0 ${top}A${r} ${r} 0 0 1 0 ${bot}Z M${w} ${top}A${r} ${r} 0 0 0 ${w} ${bot}Z`
-  return { width: w, source: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><path fill-rule="evenodd" fill="${cfg.gapColor}" d="${d}"/></svg>` }
+  return { width: w, source: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${lightCss()}<path fill-rule="evenodd" ${fillOf('gapColor')} d="${d}"/></svg>` }
 }
 
 /** The band's own end, rounded into an island's end: it covers the panel's
@@ -457,7 +501,8 @@ function endSvg(side: 'left' | 'right'): { source: string; width: number } {
   const cx = half - cell / 2 - pad + r
   const d = `M0 0H${w}V${h}H0Z M${cx} ${top}A${r} ${r} 0 0 0 ${cx} ${bot}H${w}V${top}Z`
   const flip = side === 'right' ? ` transform="translate(${w} 0) scale(-1 1)"` : ''
-  return { width: w, source: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><path${flip} fill-rule="evenodd" fill="${cfg.gapColor}" d="${d}"/></svg>` }
+  const tip = cfg.islandColor === '' ? '' : `<rect${flip} x="0" y="${top}" width="${half + cell / 2}" height="${bot - top}" fill="${cfg.islandColor}"/>`
+  return { width: w, source: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${lightCss()}${tip}<path${flip} fill-rule="evenodd" ${fillOf('gapColor')} d="${d}"/></svg>` }
 }
 
 /** The ring island's width in the flow: the island less the band's padding,
@@ -487,7 +532,8 @@ function ringIsland(bg: number): { source: string; width: number; box: number } 
   const x0 = xL - COVER, x1 = xR + g + r
   const hole = `M${xL + r} ${top}H${xR - r}A${r} ${r} 0 0 1 ${xR - r} ${bot}H${xL + r}A${r} ${r} 0 0 1 ${xL + r} ${top}Z`
   const next = `M${x1} ${top}A${r} ${r} 0 0 0 ${x1} ${bot}Z`
-  const cover = `<path fill-rule="evenodd" fill="${cfg.gapColor}" d="M${x0} 0H${x1}V${h}H${x0}Z ${hole} ${next}"/>`
+  const body = cfg.islandColor === '' ? '' : `<rect x="${xL}" y="${top}" width="${xR - xL}" height="${bot - top}" rx="${r}" fill="${cfg.islandColor}"/>`
+  const cover = `${body}<path fill-rule="evenodd" ${fillOf('gapColor')} d="M${x0} 0H${x1}V${h}H${x0}Z ${hole} ${next}"/>`
 
   // A thin island gets a thinner rim, a softer glow and smaller digits.
   const SW = r >= 16 ? 2.5 : 2
@@ -513,12 +559,12 @@ function ringIsland(bg: number): { source: string; width: number; box: number } 
   const label = bg > 99 ? '99+' : `${bg}`
   const inner = 2 * r - 2 * SW - 2
   const size = +(label.length >= 3 ? Math.min(10.5, inner * 0.52) : label.length === 2 ? Math.min(13, inner * 0.68) : Math.min(14, inner * 0.8)).toFixed(1)
-  const count = `<text x="${cx}" y="${mid}" dy="0.36em" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="${size}" font-weight="600" fill="${cfg.valueColor}"${bg === 0 ? ' opacity="0.5"' : ''}>${label}</text>`
+  const count = `<text x="${cx}" y="${mid}" dy="0.36em" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="${size}" font-weight="600" ${fillOf('valueColor')}${bg === 0 ? ' opacity="0.5"' : ''}>${label}</text>`
   const defs = bg === 0 ? '' : `<defs><filter id="glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="${r >= 16 ? 1.8 : 1.2}"/></filter></defs>`
   return {
     box,
     width: w,
-    source: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${defs}${cover}${rings}${count}</svg>`,
+    source: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${lightCss()}${defs}${cover}${rings}${count}</svg>`,
   }
 }
 
@@ -628,6 +674,7 @@ async function clearFinished($: EngineInterface, text: string): Promise<void> {
 
 export const register: Register = (on, options) => {
   cfg = readConfig(options)
+  light = lightColors(cfg)
 
   on('session.start', async ($, e, next) => {
     const result = await next(e)
@@ -817,7 +864,10 @@ export const register: Register = (on, options) => {
         sides: specs.filter(s => s.id !== lead.id).map(size),
         reset: resetText.length,
       })
-      const divider = sh.hasDividers ? <Text color={cfg.dividerColor}>│</Text> : null
+      const divider = !sh.hasDividers ? null
+        : light.dividerColor === undefined ? <Text color={cfg.dividerColor}>│</Text>
+        : <Text dimColor>│</Text>
+      const ground = cfg.islandColor === '' ? {} : { backgroundColor: cfg.islandColor }
 
       const since = now - shineAt
       const sweep = sheenPath(e.props.bodyColumns * Math.max(4, cfg.columnPixels))
@@ -844,8 +894,8 @@ export const register: Register = (on, options) => {
             ) : (
               <Svg source={days(value, working, isOld, pills, b.pw, pop)} alt={alt} width={barW(pills, b.pw)} height={BAR_H} />
             )}
-            <Text bold color={cfg.valueColor} dimColor={isOld}>{pct(value)}</Text>
-            {extra === '' ? null : <Text color={cfg.valueColor}>{extra}</Text>}
+            <Text bold color={valueText()} dimColor={isOld}>{pct(value)}</Text>
+            {extra === '' ? null : <Text color={valueText()}>{extra}</Text>}
           </Box>
         )
       }
@@ -865,7 +915,7 @@ export const register: Register = (on, options) => {
             width={14}
             height={14}
           />
-          <Text color={cfg.valueColor} dimColor={bg === 0}>{`${bg}`}</Text>
+          <Text color={valueText()} dimColor={bg === 0}>{`${bg}`}</Text>
         </Box>
       )
 
@@ -927,7 +977,7 @@ export const register: Register = (on, options) => {
         // Islands lower than the band: the band's top and bottom are painted
         // out along its whole length by a run of tiles, in a box far wider
         // than the band so the app draws them at full size; the band clips it.
-        const trim = islandH() >= cfg.bandHeight ? null : (
+        const trim = islandH() >= cfg.bandHeight && cfg.islandColor === '' ? null : (
           <Box position="absolute" top={-2} bottom={-2} left={-220} right={-220} flexDirection="row" justifyContent="center" alignItems="center">
             {Array.from({ length: TRIM_TILES }, () => (
               <Svg source={trimSvg(TRIM_W)} alt="trim" width={TRIM_W} height={coverH()} />
@@ -935,7 +985,7 @@ export const register: Register = (on, options) => {
           </Box>
         )
         return (
-          <Box position="relative" flexDirection="row" alignItems="center">
+          <Box position="relative" flexDirection="row" alignItems="center" {...ground}>
             {sheen}
             {trim}
             {isRing ? ringNode() : over(endSvg('left'))}
@@ -961,7 +1011,7 @@ export const register: Register = (on, options) => {
       }
 
       return (
-        <Box position="relative" flexDirection="row" gap={sh.hasDividers ? 1 : 2} justifyContent={sh.hasDividers ? 'space-between' : 'flex-start'} alignItems="center">
+        <Box position="relative" flexDirection="row" gap={sh.hasDividers ? 1 : 2} justifyContent={sh.hasDividers ? 'space-between' : 'flex-start'} alignItems="center" {...ground}>
           {[spinnerGroup, ...bars].filter(node => node !== null).flatMap((node, i) => [i === 0 ? null : divider, node])}
           {sheen}
         </Box>

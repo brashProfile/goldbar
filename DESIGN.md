@@ -35,3 +35,15 @@ In the desktop app an SVG is taken to restart its animations only when its sourc
 ## Clearing finished background tasks
 
 A finished task is cleared when its task-notification reaches goldbar's `session.append` hook, and again at the end of each main-loop turn by scanning the newest 50 messages for notices. The second path exists because a plugin ahead of goldbar in the chain (the built-in `cc-plugin-sec-default`) can send an append on past it, and goldbar is not moved ahead of a security plugin. `$.session.messages` in this build refuses the documented `last` and `after` ranges, so the turn-end check reads the whole transcript and keeps the tail; clearing is by task id, so seeing a notice twice is harmless. Last changed 2026-12-05 (0.8.0).
+
+## Color mode
+
+`colorMode` is `auto` by default: the bar follows the desktop app's Light or Dark appearance. `light` and `dark` fix one look. Measured on 2026-12-09: the desktop page is `#ffffff` in Light and `#191919` in Dark, the band panel `#f3f3f3` and `#252525`.
+
+How `auto` knows the appearance is the constraint behind the design. A plugin has no call that reports it. The `/config` `theme` row (`$.config.list()`) is the terminal's theme, not the app's: it read `dark` with the app in Light. What does follow the app is `prefers-color-scheme` inside an Svg: with the app in Light and macOS in Dark, a test drawing took its light rule, and its dark rule again once the app was Dark (checked 2026-12-09). So every drawn piece that changes carries its dark color in its `fill` and a `<style>` media rule for light: the cover pieces' gap color and the ring's count. A surface that drops the style keeps the dark look.
+
+Text cannot follow the same way: Text and Box colors are props, and the desktop dropped a CSS `light-dark()` color, drawing the app's plain text color instead (2026-12-09). So in `auto` the percentages, reset time and task count use one gold, `#a27500`, picked to read the same on both panels (about 3.7:1 on each, under the 4.5:1 of the dark-only `#b88400` on dark), and the flat band's dividers use the app's own text color dimmed, which follows the appearance by itself. The islands are not painted in `auto`: the app's own panel shows through and already switches.
+
+`light` paints the islands `#f3f3f3` as well as the gaps white, so a fixed light bar looks right in a dark app too. The fill comes from the row's own background (under its text in any layout) and from the cover pieces for the parts the row cannot be relied on to reach: the round tips, the ring's disc, and the island above and below its middle 16 pixels, since the row's real height is unknown to the plugin. A separate absolutely positioned fill layer was rejected because whether the app stacks it under or over the row's text is not documented. `islandColor` sets that fill in any mode.
+
+A color the person set is used as is in every mode. A setting still holding its dark default is taken as not set, since the app may hand the plugin the manifest's defaults, so a color equal to the dark default is the one case that switches. Last changed 2026-12-09 (0.8.0).

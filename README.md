@@ -84,18 +84,20 @@ Every color, label and count is a setting. In a terminal session run `/plugin`, 
 | `sessionPills` | `5` | Pills in the 5-hour bar (1–14) |
 | `weeklyPills` | `5` | Pills in the weekly bar (1–14) |
 | `modelPills` | `5` | Pills in the model bar (1–14) |
+| `colorMode` | `auto` | `auto` follows the desktop app's Light or Dark appearance. `light` or `dark` keeps one look whatever the app shows; `light` also paints the islands light gray (`#f3f3f3`). A color you set yourself is used in every mode |
 | `goldStart` | `#d9a400` | Color of the first pill |
 | `goldEnd` | `#6e4700` | Color of the last pill; the pills between shade from one to the other |
 | `labelColor` | `#805500` | Bar labels |
-| `valueColor` | `#b88400` | Percentages, reset time and task count |
-| `dividerColor` | `#1b1b1b` | Lines between the bars |
+| `valueColor` | `#b88400` | Percentages, reset time and task count. Following the app they use `#a27500`, which reads the same on either panel |
+| `dividerColor` | `#1b1b1b` | Lines between the bars. Following the app they are the app's own text color, dimmed |
 | `trackColor` | `#8b949e` | Unfilled pills (drawn faint) |
 | `showResetTime` | `true` | The `↻` countdown to the weekly reset, or to the 5-hour reset when there is no weekly bar |
 | `pulse` | `true` | Pills swell left to right while Claude works |
 | `pulseSeconds` | `1.6` | Seconds for one swell to cross a bar |
 | `refreshSeconds` | `30` | How often the figures are refreshed from the usage endpoint, shared by all open sessions (at least 15); replaces `modelRefreshMinutes` from 0.6 and earlier |
 | `islands` | `true` | Each group is its own rounded island with the page showing between them; off gives one flat bar with divider lines |
-| `gapColor` | `#191919` | Color painted between the islands; set it to the app's page background |
+| `gapColor` | `#191919` | Color painted between the islands; set it to the app's page background. Following the app it turns `#ffffff` in Light |
+| `islandColor` | empty | Color painted inside the islands (and behind the flat bar). Empty lets the app's own band show through, which already matches either appearance |
 | `islandGap` | `8` | Pixels between islands |
 | `bandHeight` | `40` | Height of the app's band in pixels, which the cover pieces are cut to |
 | `islandHeight` | `20` | Height of the islands in pixels; the band above and below them is painted in the gap color. Set it to `bandHeight` for full-height islands |
@@ -104,7 +106,7 @@ Every color, label and count is a setting. In a terminal session run `/plugin`, 
 | `bounce` | `true` | Pills and rings bounce when they change shape |
 | `shimmer` | `true` | A band of gold light sweeps left to right across the whole band each time the refresh clock ticks (every `refreshSeconds`) |
 
-The islands are made by painting the page's color over the band between the groups, so `gapColor` has to match the page. The default suits dark mode; in light mode set it to the light page color (`#faf9f5` in the pictures here). If the islands' ends look clipped or leave a sliver of the band showing, adjust `bandHeight` and `bandPadding`, or set `islands` to `false` for one flat bar with divider lines.
+The islands are made by painting the page's color over the band between the groups, so `gapColor` has to match the page. By default goldbar follows the app's appearance, white in Light and `#191919` in Dark. On a page of another color set `gapColor` yourself (`#faf9f5` in the pictures here), and `islandColor` if the islands should not be the app's own band color. If the islands' ends look clipped or leave a sliver of the band showing, adjust `bandHeight` and `bandPadding`, or set `islands` to `false` for one flat bar with divider lines.
 
 ## What you need
 
